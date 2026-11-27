@@ -259,5 +259,98 @@
     { "label": "Poison Vial", "cost": 15, "kind": "consume", "item": "poison_vial", "desc": "poisons a foe in combat (carry up to 2)" },
     { "label": "Sharpen Stone", "cost": 20, "kind": "stat", "stat": "atk", "bonus": 3, "desc": "ATK +3 (flat, permanent)" },
     { "label": "Bracer", "cost": 20, "kind": "stat", "stat": "defense", "bonus": 2, "desc": "DEF +2 (flat, permanent)" }
-  ]
+  ],
+  "arms": {
+    "_note": "Prototype content for the 'arms' combat mode (docs/CONTENT_DESIGN.md). Every number is a first guess: tune with scripts/matrix.py, never by hand.",
+    "default_weapon": "longsword",
+    "stamina": {
+      "enemy_pool": 16, "default_pool": 16, "base_acc": 5, "regen_guard_idle": 4, "exhaustion_restore": 0.75,
+      "cost_flee_fail": 4, "cost_attack": 2, "cost_heavy": 4, "cost_spell": 3, "cost_defend_block": 2
+    },
+    "stats": {
+      "base": 8, "hp_base": 20, "hp_per_vit": 3, "sta_base": 6, "mp_per_int": 3, "player_defense": 3,
+      "agi_acc_div": 4, "two_hand_bonus": 2, "pierce_type": 0.3, "blunt_stagger": 2, "magic_block": 0.1,
+      "fit_vit": 3, "fit_end": 3, "fit_free": 14
+    },
+    "builds": { "standard": { "vit": 11, "end": 11, "str": 12, "agi": 12, "int": 8, "arc": 8 } },
+    "buildup": { "threshold": 20, "bleed_burst_pct": 0.12, "enemy_spell": 12 },
+    "charged": { "mult": 1.7, "mp": 2, "sta": 2, "hit": -1, "buildup": 1.5 },
+    "families": {
+      "quick":    { "light": { "cost": 1, "hit": 1 },  "heavy": { "cost": 3, "mult": 1.6, "hit": -1 },
+                    "art": { "name": "Precise Thrust", "cost": 3, "mult": 1.4, "hit": 4, "pierce": 0.5 } },
+      "blades":   { "light": { "cost": 2 },            "heavy": { "cost": 4, "mult": 2.0, "hit": -2 },
+                    "art": { "name": "Rending Cut", "cost": 4, "mult": 1.5, "buildup": 14 } },
+      "heavy":    { "light": { "cost": 3, "hit": -1 }, "heavy": { "cost": 5, "mult": 2.2, "hit": -2, "stagger": 3 },
+                    "art": { "name": "Crushing Overhead", "cost": 6, "mult": 2.8, "hit": -3, "stagger": 4 } },
+      "polearms": { "light": { "cost": 2 },            "heavy": { "cost": 4, "mult": 1.9, "hit": -2 },
+                    "art": { "name": "Lunge", "cost": 3, "mult": 1.5, "hit": 2 } },
+      "blunt":    { "light": { "cost": 2, "stagger": 1 }, "heavy": { "cost": 4, "mult": 2.0, "hit": -2, "stagger": 3 },
+                    "art": { "name": "Shield Breaker", "cost": 4, "mult": 1.5, "stagger": 6 } },
+      "ranged":   { "light": { "cost": 2, "mult": 0.9, "hit": 1 }, "heavy": { "cost": 4, "mult": 1.8, "hit": -1 },
+                    "art": { "name": "Aimed Shot", "cost": 3, "mult": 1.5, "hit": 3, "pierce": 0.5 } },
+      "exotic":   { "light": { "cost": 2 },            "heavy": { "cost": 4, "mult": 2.0, "hit": -2 },
+                    "art": { "name": "Flourish", "cost": 4, "mult": 1.5, "buildup": 16 } },
+      "caster":   { "light": { "cost": 1, "mult": 0.5 }, "heavy": { "cost": 2, "mult": 0.9, "hit": -1 } }
+    },
+    "weapons": {
+      "dagger":       { "name": "Dagger",       "family": "quick",    "power": 4,  "type": "pierce", "scale": { "agi": 0.45 } },
+      "rapier":       { "name": "Rapier",       "family": "quick",    "power": 5,  "type": "pierce", "scale": { "agi": 0.4, "str": 0.1 }, "heavy": { "mult": 1.4 } },
+      "longsword":    { "name": "Long sword",   "family": "blades",   "power": 6,  "type": "slash",  "scale": { "str": 0.25, "agi": 0.25 } },
+      "scimitar":     { "name": "Scimitar",     "family": "blades",   "power": 6,  "type": "slash",  "scale": { "str": 0.2, "agi": 0.3 }, "combo_bonus": 1 },
+      "katana":       { "name": "Katana",       "family": "blades",   "power": 7,  "type": "slash",  "scale": { "str": 0.2, "agi": 0.3 }, "buildup": 12 },
+      "greatsword":   { "name": "Greatsword",   "family": "heavy",    "power": 7,  "type": "slash",  "scale": { "str": 0.4 }, "two_handed": true },
+      "great_axe":    { "name": "Great axe",    "family": "heavy",    "power": 9,  "type": "slash",  "scale": { "str": 0.45 }, "two_handed": true, "hit": -1 },
+      "battle_axe":   { "name": "Battle axe",   "family": "heavy",    "power": 7,  "type": "slash",  "scale": { "str": 0.4 }, "light": { "cost": 2, "pierce": 0.3 }, "heavy": { "cost": 4, "pierce": 0.3 } },
+      "spear":        { "name": "Spear",        "family": "polearms", "power": 6,  "type": "pierce", "scale": { "str": 0.2, "agi": 0.3 }, "trait": "first_strike" },
+      "pike":         { "name": "Pike",         "family": "polearms", "power": 7,  "type": "pierce", "scale": { "str": 0.3, "agi": 0.2 }, "trait": "opener", "two_handed": true },
+      "halberd":      { "name": "Halberd",      "family": "polearms", "power": 8,  "type": "slash",  "scale": { "str": 0.4, "agi": 0.15 }, "two_handed": true },
+      "mace":         { "name": "Mace",         "family": "blunt",    "power": 7,  "type": "blunt",  "scale": { "str": 0.4 } },
+      "spiked_club":  { "name": "Spiked club",  "family": "blunt",    "power": 5,  "type": "blunt",  "scale": { "str": 0.35 }, "extra": { "bleed": 6 }, "light": { "cost": 1 } },
+      "bow":          { "name": "Bow",          "family": "ranged",   "power": 4,  "type": "pierce", "scale": { "agi": 0.45 }, "two_handed": true, "ward": { "cap": 5, "regen": 1 } },
+      "crossbow":     { "name": "Crossbow",     "family": "ranged",   "power": 7,  "type": "pierce", "scale": { "agi": 0.3, "str": 0.2 }, "two_handed": true, "ward": { "cap": 8, "regen": 1 }, "heavy": { "cost": 5 } },
+      "whip":         { "name": "Whip",         "family": "exotic",   "power": 4,  "type": "slash",  "scale": { "agi": 0.3, "str": 0.1 }, "trait": "bypass_guard", "buildup": 10 },
+      "scythe":       { "name": "Scythe",       "family": "exotic",   "power": 8,  "type": "slash",  "scale": { "str": 0.3, "agi": 0.2 }, "two_handed": true, "heavy": { "buildup": 24 } },
+      "twinblade":    { "name": "Twinblade",    "family": "exotic",   "power": 4,  "type": "slash",  "scale": { "agi": 0.35, "str": 0.1 }, "two_handed": true, "light": { "cost": 3, "hits": 2, "mult": 0.65 } },
+      "sorcerer_staff": { "name": "Sorcerer's staff", "family": "caster", "power": 2, "type": "blunt", "scale": { "int": 0.1 }, "slots": 2, "spells": ["soul_dart", "firebolt"], "spell_bonus": 1 }
+    },
+    "shields": {
+      "buckler": { "name": "Buckler",       "kind": "shield", "weight": 3,  "sta_penalty": 0, "passive": 0.05, "drain": 3, "guard": { "kind": "parry",   "cost": 1, "block": 0.0 } },
+      "heater":  { "name": "Heater shield", "kind": "shield", "weight": 8,  "sta_penalty": 2, "passive": 0.18, "drain": 2, "guard": { "kind": "brace",   "cost": 2, "block": 0.6 } },
+      "tower":   { "name": "Tower shield",  "kind": "shield", "weight": 16, "sta_penalty": 4, "passive": 0.25, "drain": 2, "guard": { "kind": "bulwark", "cost": 3, "block": 0.8 } }
+    },
+    "talismans": {
+      "ashen_talisman": { "name": "Ashen talisman", "kind": "talisman", "weight": 1, "slots": 1, "spells": ["mending"] }
+    },
+    "spells": {
+      "soul_dart": { "name": "Soul Dart", "type": "arcane", "mp": 4, "cost": 1, "base": 3, "scale": { "int": 0.35 }, "hit": 3 },
+      "firebolt":  { "name": "Firebolt",  "type": "fire",   "mp": 5, "cost": 1, "base": 3, "scale": { "int": 0.3 }, "hit": 2, "buildup": 14 },
+      "mending":   { "name": "Mending",   "kind": "heal",   "mp": 4, "cost": 1, "base": 10, "scale": { "arc": 0.8 } }
+    },
+    "enemies": {
+      "hollow":        { "name": "Hollow", "hp": 30, "atk": 7, "defense": 1, "xp": 8, "gold": [1, 4],
+                         "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "slash", "weak": ["fire"] },
+      "ember_hollow":  { "name": "Ember Hollow", "hp": 34, "atk": 7, "defense": 1, "xp": 14, "gold": [2, 6],
+                         "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "slash",
+                         "status_on_hit": { "burn": 3 }, "resist": ["fire"], "weak": ["blunt"], "status_resist": { "burn": 99 } },
+      "venom_hollow":  { "name": "Venom Hollow", "hp": 34, "atk": 7, "defense": 1, "xp": 14, "gold": [2, 6],
+                         "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "pierce",
+                         "status_on_hit": { "poison": 2 }, "status_resist": { "poison": 99 } },
+      "beastman":      { "name": "Beastman", "hp": 56, "atk": 9, "defense": 2, "xp": 40, "gold": [8, 18],
+                         "ai": { "attack": 35, "heavy": 45, "defend": 20 }, "damage_type": "slash",
+                         "weak": ["fire"], "status_resist": { "bleed": 0.6 } },
+      "shadow_knight": { "name": "Shadow Knight", "hp": 78, "atk": 9, "defense": 6, "xp": 70, "gold": [15, 30],
+                         "ai": { "attack": 35, "heavy": 25, "defend": 40 }, "damage_type": "slash",
+                         "weak": ["blunt"], "type_mult": { "pierce": 0.7 }, "status_resist": { "bleed": 2.0 } },
+      "soul_contractor": { "name": "Soul Contractor Demon", "hp": 100, "atk": 8, "defense": 3, "xp": 300, "gold": [80, 140],
+                         "ai": { "attack": 45, "heavy": 35, "defend": 20 }, "damage_type": "slash", "spell_type": "fire",
+                         "weak": ["arcane"], "resist": ["fire"], "status_resist": { "burn": 99, "bleed": 2.5 },
+                         "phases": [
+                           { "below": 1.0,  "ai": { "attack": 45, "heavy": 35, "defend": 20 } },
+                           { "below": 0.66, "ai": { "attack": 25, "heavy": 20, "spell": 45, "defend": 10 }, "atk_bonus": 1,
+                             "msg": "  The contract ignites. Fire runs along its claws." },
+                           { "below": 0.33, "ai": { "attack": 30, "heavy": 30, "spell": 40 }, "atk_bonus": 3,
+                             "msg": "  The Soul Contractor howls. The bargain demands blood." }
+                         ] }
+    }
+  }
 }

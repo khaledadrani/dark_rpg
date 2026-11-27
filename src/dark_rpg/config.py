@@ -63,6 +63,48 @@ def _normalize(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
+_ARMS_KEYS = {
+    "default_weapon", "stamina", "stats", "builds", "buildup", "charged",
+    "families", "weapons", "shields", "talismans", "spells", "enemies",
+}
+_ARMS_STATS = {"vit", "end", "str", "agi", "int", "arc"}
+
+
+def _validate_arms(arms: Any, errors: list[str]) -> None:
+    """Cross-reference the arms content so a typo fails at load, not mid-fight."""
+    if not isinstance(arms, dict):
+        errors.append("'arms' must be an object")
+        return
+    for key in _ARMS_KEYS:
+        _require(arms, key, errors)
+    if errors and any(k not in arms for k in _ARMS_KEYS):
+        return
+    families, spells = arms["families"], arms["spells"]
+    if arms["default_weapon"] not in arms["weapons"]:
+        errors.append("arms.default_weapon must name an entry in arms.weapons")
+    for wid, w in arms["weapons"].items():
+        if w.get("family") not in families:
+            errors.append(f"arms.weapons[{wid!r}].family must be one of {sorted(families)}")
+        bad = set(w.get("scale", {})) - _ARMS_STATS
+        if bad:
+            errors.append(f"arms.weapons[{wid!r}].scale has unknown stats {sorted(bad)}")
+        for sid in w.get("spells", []):
+            if sid not in spells:
+                errors.append(f"arms.weapons[{wid!r}] engraves unknown spell {sid!r}")
+    for pool in ("shields", "talismans"):
+        for iid, item in arms[pool].items():
+            for sid in item.get("spells", []):
+                if sid not in spells:
+                    errors.append(f"arms.{pool}[{iid!r}] engraves unknown spell {sid!r}")
+    for build, stats in arms["builds"].items():
+        if set(stats) != _ARMS_STATS:
+            errors.append(f"arms.builds[{build!r}] must set exactly {sorted(_ARMS_STATS)}")
+    for eid, enemy in arms["enemies"].items():
+        for key in _ENEMY_KEYS:
+            if key not in enemy:
+                errors.append(f"arms.enemies[{eid!r}] missing key {key!r}")
+
+
 def validate_config(cfg: Any) -> None:
     """Raise :class:`ConfigError` if *cfg* is structurally invalid."""
     if not isinstance(cfg, dict):
@@ -164,6 +206,12 @@ def validate_config(cfg: Any) -> None:
         for key in rarity:
             if key not in ("common", "uncommon", "rare", "epic"):
                 errors.append(f"rarity key {key!r} must be common/uncommon/rare/epic")
+
+    # optional: content for the 'arms' combat mode (checked only when present,
+    # so older personal configs keep loading; the mode itself refuses to start
+    # without it)
+    if "arms" in cfg:
+        _validate_arms(cfg["arms"], errors)
 
     if not isinstance(cfg.get("room_flavors"), list) or not cfg.get("room_flavors"):
         errors.append("'room_flavors' must be a non-empty list of strings")

@@ -79,6 +79,11 @@ def apply_post_hit(
 class Entity:
     """Base combatant: a bag of stats plus HP/stamina bookkeeping."""
 
+    #: per-fight state of the ``arms`` combat mode (dark_rpg.combat.arms.ArmsState).
+    #: A class default, so other modes and old saves never see it; the player's
+    #: ``to_dict`` drops it so it can never reach a save file.
+    arms: Any = None
+
     def __init__(self, name: str, hp: int, atk: int, defense: int, stamina: int = 10) -> None:
         self.name = name
         self.hp = hp
@@ -312,6 +317,7 @@ class Player(Entity):
     def to_dict(self) -> Dict[str, Any]:
         data = dict(self.__dict__)
         data.pop("_game_cfg", None)  # tuning is not player state
+        data.pop("arms", None)  # per-fight arms-mode state is not saved
         data["statuses"] = [s.to_dict() for s in self.statuses]
         return data
 

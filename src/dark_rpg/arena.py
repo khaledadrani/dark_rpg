@@ -1,0 +1,112 @@
+"""Arena: pick a weapon, an off-hand and an enemy, then fight it live.
+
+A playtest tool for the 'arms' combat mode (not part of the dungeon game).
+It runs the real fight loop (``Game.run_combat``) through ``GameIO``, so the
+menu, turn timer, colours and the run log behave exactly as in a real game.
+
+    python scripts/arena.py
+    python scripts/arena.py --weapon katana --offhand buckler --enemy shadow_knight --seed 4
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import random
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from dark_rpg.app import Game
+from dark_rpg.combat.arms import build_weapon, make_player
+from dark_rpg.config import ConfigError, load_config
+from dark_rpg.io import GameIO, Prompt
+from dark_rpg.paths import resolve_config_path
+from dark_rpg.runlog import open_run_log
+
+
+def pick(io: GameIO, title: str, options: Sequence[str], labels: Sequence[str]) -> str:
+    """Show a numbered list; accept the number or the id.  Re-asks on a bad answer."""
+    io.out(f"\n  {title}")
+    for i, label in enumerate(labels, 1):
+        io.out(f"   {i:>2}. {label}")
+    while True:
+        answer = io.ask(Prompt("arena_pick", "  > ", {"title": title, "options": list(options)})).strip().lower()
+        if answer in options:
+            return answer
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1]
+        io.out("  Not an option.")
+
+
+def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Optional[str] = None,
+              offhand: Optional[str] = None, enemy: Optional[str] = None, potions: int = 3) -> List[str]:
+    """Fight until the player says stop.  Returns the result of each fight."""
+    cfg = {**cfg, "game": {**cfg["game"], "combat_mode": "arms"}}
+    arms = cfg["arms"]
+    game = Game(cfg, io=io, rng=rng, save_path=None)
+    results: List[str] = []
+
+    while True:
+        wid = weapon or pick(io, "Main hand", list(arms["weapons"]), [
+            f"{w['name']:<17} {w['family']:<9} power {w['power']}" + ("  (two-handed)" if w.get("two_handed") else "")
+            for w in arms["weapons"].values()])
+        oid = offhand
+        if oid is None and not build_weapon(cfg, wid)["two_handed"]:
+            pool = {**arms["shields"], **arms["talismans"]}
+            oid = pick(io, "Off-hand", ["none", *pool], ["Nothing", *(p["name"] for p in pool.values())])
+            oid = None if oid == "none" else oid
+        eid = enemy or pick(io, "Enemy", list(arms["enemies"]), [
+            f"{e['name']:<22} HP {e['hp']:<4} ATK {e['atk']:<3} DEF {e['defense']}" for e in arms["enemies"].values()])
+
+        player = make_player(cfg, wid, oid, potions=potions)
+        lo = player.arms.loadout
+        io.out(f"\n  You carry: {lo.weapon['name']}" + (f" + {lo.offhand['name']}" if lo.offhand else "")
+               + f"   HP {player.max_hp}   stats {lo.stats}   potions {potions}")
+        game._log("arena_fight", weapon=wid, offhand=oid, enemy=eid, stats=lo.stats)
+        results.append(game.run_combat(player, arms["enemies"][eid], floor=1, scale_override=1.0))
+        io.out(f"\n  Result: {results[-1].upper()}")
+
+        # a flag given on the command line stays fixed; anything else is asked again
+        again = io.ask(Prompt("arena_again", "\n  Fight again? [y/n] > ", {"results": results})).strip().lower()
+        if again != "y":
+            return results
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--weapon")
+    ap.add_argument("--offhand")
+    ap.add_argument("--enemy")
+    ap.add_argument("--potions", type=int, default=3)
+    ap.add_argument("--seed", type=int, default=None)
+    args = ap.parse_args(argv)
+
+    path = resolve_config_path(args.config)
+    try:
+        cfg = load_config(str(path))
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if "arms" not in cfg:
+        print("error: this config has no 'arms' section", file=sys.stderr)
+        return 1
+
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
+    io = GameIO(cfg)
+    io.runlog = open_run_log(seed=seed, argv=list(argv if argv is not None else sys.argv[1:]), tool="arena",
+                             combat_mode="arms", config_path=str(path),
+                             config_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest())
+    try:
+        results = run_arena(cfg, io, random.Random(seed), weapon=args.weapon, offhand=args.offhand,
+                            enemy=args.enemy, potions=args.potions)
+        io.runlog.event("run_end", outcome="arena", results=results)
+    except KeyboardInterrupt:
+        io.runlog.event("interrupted")
+        raise
+    except Exception as exc:
+        io.runlog.crash(exc)
+        raise
+    finally:
+        io.runlog.close()
+    return 0

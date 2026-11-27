@@ -1,0 +1,686 @@
+"""Arms combat mode (prototype): stamina rules + skill slots.
+
+Same simultaneous, stamina-driven fight as :mod:`dark_rpg.combat.stamina`
+(exhaustion forces a recovery turn, defending regains stamina), but what sits
+behind each menu key comes from equipment (docs/CONTENT_DESIGN.md, section 6):
+
+    1 light   2 heavy   3 art      main-hand weapon (a staff has no art)
+    4 guard                        off-hand shield (no shield: plain defend)
+    5.. cast  (5c = charged)       staff spells / talisman incantations
+    u use                          consumables
+
+All content is data in ``config.json -> arms`` (weapons by family, shields,
+spells, enemies).  Every number there is a first guess to be tuned by
+``scripts/matrix.py``, never by hand.
+
+Slice 1 scope: bleed, burn and poison only (freeze, shock and frenzy come
+later); MP refills at the start of a fight (no bonfire yet); no equip-load
+effect yet.
+"""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+
+from dark_rpg.combat import register_combat_mode
+from dark_rpg.combat.base import CombatMode, CombatModeError
+from dark_rpg.entities import Entity, Player, apply_post_hit, crit_amplify
+from dark_rpg.status import apply_status, tick_statuses
+from dark_rpg.ui import ANSI, bar
+from dark_rpg.world.enemies import make_combatant
+
+PHYSICAL = ("slash", "pierce", "blunt")
+#: damage type -> the status its hits build up (types without one have none yet)
+BUILDS = {"slash": "bleed", "fire": "burn", "toxic": "poison"}
+THRESHOLD = {"light": 10, "heavy": 12, "art": 11, "spell": 11}  # d20 + accuracy must beat this
+ENEMY_THRESHOLD = {"attack": 10, "heavy": 12, "spell": 11}
+ENEMY_MULT = {"attack": 1.0, "heavy": 2.0, "spell": 1.3}
+ENEMY_COST_KEY = {"attack": "cost_attack", "heavy": "cost_heavy", "spell": "cost_spell"}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+#  Loadout (what the player carries) and per-fight state
+# ─────────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Loadout:
+    weapon: Dict[str, Any]
+    offhand: Optional[Dict[str, Any]] = None
+    spells: List[Dict[str, Any]] = field(default_factory=list)
+    stats: Dict[str, int] = field(default_factory=dict)
+
+    @property
+    def shield(self) -> Optional[Dict[str, Any]]:
+        return self.offhand if self.offhand and self.offhand.get("kind") == "shield" else None
+
+
+@dataclass
+class ArmsState:
+    """Per-fight state hung on an Entity as ``entity.arms`` (never saved)."""
+
+    loadout: Optional[Loadout] = None
+    mp: int = 0
+    max_mp: int = 0
+    ward: int = 0
+    ward_cap: int = 0
+    ward_regen: int = 0
+    buildup: Dict[str, float] = field(default_factory=dict)
+    opener: bool = False
+    phase: int = -1
+    note: str = ""
+
+
+def _st(entity: Entity) -> ArmsState:
+    if entity.arms is None:
+        entity.arms = ArmsState()
+    state: ArmsState = entity.arms
+    return state
+
+
+def build_weapon(cfg: Dict[str, Any], weapon_id: str) -> Dict[str, Any]:
+    """Resolve a weapon: family defaults, then the weapon's own overrides."""
+    arms = cfg["arms"]
+    rec = arms["weapons"][weapon_id]
+    fam = arms["families"][rec["family"]]
+    weapon: Dict[str, Any] = {"id": weapon_id, "type": "slash", "hit": 0, "two_handed": False,
+                              "buildup": 8, **fam, **rec}
+    for slot in ("light", "heavy", "art"):
+        base = fam.get(slot)
+        over = rec.get(slot)
+        if base is None and over is None:
+            weapon[slot] = None
+            continue
+        weapon[slot] = {"mult": 1.0, "hit": 0, "hits": 1, "stagger": 0, "pierce": 0.0,
+                        "buildup": None, "cost": 2, **(base or {}), **(over or {})}
+    return weapon
+
+
+def build_loadout(cfg: Dict[str, Any], weapon_id: str, offhand_id: Optional[str] = None,
+                  stats: Optional[Dict[str, int]] = None) -> Loadout:
+    arms = cfg["arms"]
+    weapon = build_weapon(cfg, weapon_id)
+    offhand = None
+    if offhand_id:
+        if weapon["two_handed"]:
+            raise ValueError(f"{weapon['name']} is two-handed: the off-hand must stay empty")
+        pool = {**arms["shields"], **arms["talismans"]}
+        offhand = {"id": offhand_id, **pool[offhand_id]}
+    spell_ids = list(weapon.get("spells", []))[: weapon.get("slots", 0)]
+    if offhand and offhand.get("kind") == "talisman":
+        spell_ids += list(offhand.get("spells", []))[: offhand.get("slots", 0)]
+    spells = [{"id": sid, **arms["spells"][sid]} for sid in spell_ids]
+    return Loadout(weapon, offhand, spells, dict(stats or arms["builds"]["standard"]))
+
+
+def fit_stats(cfg: Dict[str, Any], weapon_id: str) -> Dict[str, int]:
+    """A fair build for *weapon_id*: same total points for every weapon, spent
+    on survival first, then on the stats the weapon scales with."""
+    st = cfg["arms"]["stats"]
+    weapon = build_weapon(cfg, weapon_id)
+    stats = {k: st["base"] for k in ("vit", "end", "str", "agi", "int", "arc")}
+    stats["vit"] += st["fit_vit"]
+    stats["end"] += st["fit_end"]
+    scale = weapon.get("scale", {})
+    total = sum(scale.values()) or 1.0
+    spent = 0
+    items = sorted(scale.items(), key=lambda kv: -kv[1])
+    for i, (stat, coef) in enumerate(items):
+        share = st["fit_free"] - spent if i == len(items) - 1 else round(st["fit_free"] * coef / total)
+        stats[stat] += share
+        spent += share
+    return stats
+
+
+def derive(cfg: Dict[str, Any], stats: Dict[str, int]) -> Tuple[int, int, int]:
+    """(max hp, stamina pool, mp pool) from the six stats."""
+    st = cfg["arms"]["stats"]
+    return (st["hp_base"] + st["hp_per_vit"] * stats["vit"],
+            st["sta_base"] + stats["end"],
+            st["mp_per_int"] * stats["int"])
+
+
+def make_player(cfg: Dict[str, Any], weapon_id: str, offhand_id: Optional[str] = None,
+                stats: Optional[Dict[str, int]] = None, potions: int = 0,
+                name: str = "You") -> Player:
+    """A player built for the arms mode (used by the arena and the matrix)."""
+    lo = build_loadout(cfg, weapon_id, offhand_id, stats or fit_stats(cfg, weapon_id))
+    hp, _sta, _mp = derive(cfg, lo.stats)
+    player = Player(name, cfg)
+    player.hp = player.max_hp = hp
+    player.defense = cfg["arms"]["stats"]["player_defense"]
+    player.arms = ArmsState(loadout=lo)
+    if potions:
+        player.add_consumable("potion", potions)
+    return player
+
+
+def default_loadout(cfg: Dict[str, Any]) -> Loadout:
+    """Used when a plain dungeon player enters an arms fight."""
+    return build_loadout(cfg, cfg["arms"]["default_weapon"])
+
+
+# ─────────────────────────────────────────────────────────────────────────
+#  Damage helpers
+# ─────────────────────────────────────────────────────────────────────────
+
+def hurt(target: Entity, dmg: int, dtype: str) -> int:
+    """Apply damage; a ward soaks physical damage first.  Returns the amount
+    the ward absorbed."""
+    st = target.arms
+    absorbed = 0
+    if st is not None and st.ward > 0 and dtype in PHYSICAL:
+        absorbed = min(st.ward, dmg)
+        st.ward -= absorbed
+    target.take_damage(dmg - absorbed)
+    return absorbed
+
+
+def type_mult(target: Entity, dtype: str) -> float:
+    tpl = target.template or {}
+    if dtype in tpl.get("type_mult", {}):  # an exact multiplier beats weak/resist
+        return float(tpl["type_mult"][dtype])
+    if dtype in tpl.get("weak", ()):
+        return 1.5
+    if dtype in tpl.get("resist", ()):
+        return 0.5
+    return 1.0
+
+
+def add_buildup(target: Entity, kind: str, amount: float, cfg: Dict[str, Any], msgs: List[str]) -> None:
+    """Add status buildup; at the threshold the status triggers and resets."""
+    bu = cfg["arms"]["buildup"]
+    state = _st(target)
+    resist = (target.template or {}).get("status_resist", {}).get(kind, 1.0)
+    state.buildup[kind] = state.buildup.get(kind, 0) + amount
+    if state.buildup[kind] < bu["threshold"] * resist:
+        return
+    state.buildup[kind] = 0
+    if kind == "bleed":
+        burst = max(1, int(target.max_hp * bu["bleed_burst_pct"]))
+        target.take_damage(burst)
+        msgs.append(f"  🩸 {target.name} bleeds out for {burst} damage!")
+    else:
+        spec = {s["name"]: s for s in cfg.get("status_effects", [])}.get(kind, {"duration": 3, "power": 2})
+        apply_status(target, kind, spec["duration"], spec["power"])
+        msgs.append(f"  ☣  {target.name} is {kind}ed!")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+#  The combat mode
+# ─────────────────────────────────────────────────────────────────────────
+
+@register_combat_mode
+class ArmsCombatMode(CombatMode):
+    key = "arms"
+    name = "Arms (stamina + skill slots)"
+    config_key = "arms"
+
+    def __init__(self, cfg: Dict[str, Any], color_on: bool = False) -> None:
+        if "arms" not in cfg:
+            raise CombatModeError("combat mode 'arms' needs an 'arms' section in the config")
+        super().__init__(cfg, color_on)
+        self.arms: Dict[str, Any] = cfg["arms"]
+        self.SC: Dict[str, Any] = self.arms["stamina"]
+        self._menu: List[Tuple[str, str]] = []
+        self._keys: Dict[str, str] = {}
+        self._skills: Dict[str, Dict[str, Any]] = {}
+        self._lo: Optional[Loadout] = default_loadout(cfg)
+        self._prepare_menu(self._lo)  # a usable menu before the first fight
+
+    # ── setup ───────────────────────────────────────────────────────────
+    def max_stamina(self) -> int:
+        return int(self.SC["enemy_pool"])
+
+    def start_combat(self, combatant: Entity) -> None:
+        state = _st(combatant)
+        built_for_arms = state.loadout is not None  # made by make_player, with stats
+        if state.loadout is None:
+            state.loadout = default_loadout(self.cfg)  # a plain dungeon player
+        lo = state.loadout
+        self._lo = lo
+        if built_for_arms:
+            _hp, pool, mp = derive(self.cfg, lo.stats)
+        else:
+            pool, mp = int(self.SC["default_pool"]), 0
+        # stand-in for equip load until it exists: a heavy shield tires you
+        pool -= int((lo.shield or {}).get("sta_penalty", 0))
+        combatant.set_stamina_pool(pool)
+        combatant.exhausted = False
+        combatant.broken = False
+        state.max_mp = state.mp = mp
+        w = lo.weapon
+        ward = w.get("ward") or {}
+        state.ward = state.ward_cap = ward.get("cap", 0)
+        state.ward_regen = ward.get("regen", 0)
+        state.buildup = {}
+        state.opener = w.get("trait") == "opener"
+        self._prepare_menu(lo)
+
+    def _prepare_menu(self, lo: Loadout) -> None:
+        w = lo.weapon
+        self._skills, self._menu, self._keys = {}, [], {}
+
+        def add(key: str, action: str, label: str, skill: Optional[Dict[str, Any]] = None) -> None:
+            self._menu.append((key, label))
+            self._keys[key] = action
+            if skill is not None:
+                self._skills[action] = skill
+
+        for slot, key in (("light", "1"), ("heavy", "2"), ("art", "3")):
+            sk = w.get(slot)
+            if sk:
+                sk = {**sk, "kind": "strike", "slot": slot, "name": sk.get("name", f"{w['name']} {slot}")}
+                add(key, slot, self._label(sk), sk)
+        if lo.shield:
+            g = lo.shield["guard"]
+            add("4", "guard", f"Guard: {g['kind'].title()} (STA {g['cost']})",
+                {"kind": "guard", "name": g["kind"]})
+        else:
+            add("4", "guard", "Defend", {"kind": "guard", "name": "defend"})
+        for i, sp in enumerate(lo.spells):
+            sk = self._spell_skill(sp, charged=False)
+            add(str(5 + i), f"spell{i}", self._label(sk), sk)
+            if sp.get("kind", "strike") == "strike":
+                ck = self._spell_skill(sp, charged=True)
+                add(f"{5 + i}c", f"spell{i}c", self._label(ck), ck)
+        add("u", "use", "Use item (potion / oil / poison)", {"kind": "use", "name": "use"})
+
+    @staticmethod
+    def _label(sk: Dict[str, Any]) -> str:
+        cost = f"STA {sk.get('cost', 0)}" + (f", MP {sk['mp']}" if sk.get("mp") else "")
+        return f"{sk['name']} ({cost})"
+
+    def _spell_skill(self, sp: Dict[str, Any], charged: bool) -> Dict[str, Any]:
+        ch = self.arms["charged"]
+        # spells ignore half of the target's DEF: armor is for blades, not for magic
+        sk = {"mult": 1.0, "hit": 0, "hits": 1, "stagger": 0, "pierce": 0.5, "buildup": 0, "cost": 1,
+              "mp": 0, "slot": "spell", "type": "arcane", "kind": "strike", **sp}
+        sk["spell_power"] = sp.get("base", 0)
+        if charged:
+            sk.update(name=f"{sp['name']} (charged)", mult=sk["mult"] * ch["mult"],
+                      mp=int(sk["mp"] * ch["mp"]), cost=sk["cost"] + ch["sta"],
+                      hit=sk["hit"] + ch["hit"], buildup=sk["buildup"] * ch["buildup"])
+        return sk
+
+    # ── menu / hooks ────────────────────────────────────────────────────
+    def action_menu(self) -> List[Tuple[str, str]]:
+        return list(self._menu)
+
+    def action_for_key(self, key: str) -> str:
+        return self._keys.get(key, self.idle_action())
+
+    def forced_action(self, combatant: Entity) -> Optional[Tuple[str, str]]:
+        if combatant.exhausted:
+            return ("weak_block", "  ⚠  You are exhausted! You can only weakly block this turn.")
+        return None
+
+    def pick_enemy_action(self, enemy: Entity, weights: Dict[str, float], rng: random.Random) -> str:
+        weights = self._phase_ai(enemy) or weights
+        return rng.choices(list(weights.keys()), list(weights.values()), k=1)[0]
+
+    def reveal_intent(self, enemy: Entity, action: str) -> Optional[str]:
+        state = _st(enemy)
+        note, state.note = state.note, ""
+        return (note + "\n" if note else "") + f"  {enemy.name} prepares to {action.upper()}!"
+
+    def flee_fail(self, combatant: Entity) -> List[str]:
+        cost = self.SC["cost_flee_fail"]
+        combatant.spend_sta(cost)
+        if combatant.stamina == 0:
+            combatant.exhausted = True
+            return [f"  Escape blocked! −{cost} STA — and you're exhausted!"]
+        return [f"  Escape blocked! −{cost} STA."]
+
+    # ── boss phases ─────────────────────────────────────────────────────
+    def _phase_ai(self, enemy: Entity) -> Optional[Dict[str, float]]:
+        phases = (enemy.template or {}).get("phases")
+        if not phases:
+            return None
+        frac = enemy.hp / max(1, enemy.max_hp)
+        idx = max(i for i, ph in enumerate(phases) if frac <= ph["below"])
+        state = _st(enemy)
+        if idx != state.phase:
+            state.phase = idx
+            state.note = phases[idx].get("msg", "")
+        ai: Dict[str, float] = phases[idx]["ai"]
+        return ai
+
+    def _atk_bonus(self, enemy: Entity) -> int:
+        phases = (enemy.template or {}).get("phases")
+        state = _st(enemy)
+        if not phases or state.phase < 0:
+            return 0
+        return int(phases[state.phase].get("atk_bonus", 0))
+
+    # ── resolution ──────────────────────────────────────────────────────
+    def _power(self, lo: Loadout, sk: Dict[str, Any]) -> float:
+        base = self.arms["stats"]["base"]
+        if sk["slot"] == "spell":
+            scale = sk.get("scale", {})
+            bonus = lo.weapon.get("spell_bonus", 0) if lo.weapon.get("slots") else 0
+            return float(sk["spell_power"] + bonus + sum(c * (lo.stats[s] - base) for s, c in scale.items()))
+        w = lo.weapon
+        power = w["power"] + sum(c * (lo.stats[s] - base) for s, c in w.get("scale", {}).items())
+        if w["two_handed"]:
+            power += self.arms["stats"]["two_hand_bonus"]
+        return float(power)
+
+    def resolve(
+        self,
+        player: Entity,
+        enemy: Entity,
+        p_action: str,
+        e_action: str,
+        rng: random.Random,
+    ) -> List[str]:
+        SC = self.SC
+        player = cast(Player, player)  # combo is player-only state
+        lo = self._lo or default_loadout(self.cfg)
+        pst = _st(player)
+        msgs: List[str] = []
+        msgs.extend(tick_statuses(player, self.cfg, rng))
+        msgs.extend(tick_statuses(enemy, self.cfg, rng))
+        if player.hp <= 0 or enemy.hp <= 0:
+            return msgs
+
+        p_rec, e_rec = player.exhausted, enemy.exhausted
+        if p_rec:
+            p_action = "weak_block"
+        if e_rec:
+            e_action = "weak_block"
+        hp_start = player.hp
+        p_def = player.effective_defense
+
+        # pike: one free light strike at the very start of the fight
+        if pst.opener and "light" in self._skills:
+            pst.opener = False
+            msgs.append("  Your reach gives you the first strike!")
+            self._strike(player, enemy, lo, self._skills["light"], "opener", rng, msgs, free=True)
+
+        # ── player action ──
+        skill = self._skills.get(p_action)
+        landed = False
+        if skill and skill["kind"] == "strike":
+            landed = self._strike(player, enemy, lo, skill, e_action, rng, msgs)
+            if landed and lo.weapon.get("trait") in ("first_strike", "opener"):
+                if e_action == "heavy":
+                    e_action = "attack"  # cut short: a heavy blow becomes a weak swing
+                    msgs.append(f"  Your longer reach cuts {enemy.name} off — its heavy blow becomes a weak swing!")
+            if enemy.hp <= 0 and lo.weapon.get("trait") in ("first_strike", "opener"):
+                e_action = "dead"
+        elif skill and skill["kind"] == "heal":
+            msgs.extend(self._heal(player, lo, skill))
+        elif p_action == "guard":
+            if lo.shield:
+                player.spend_sta(lo.shield["guard"]["cost"])
+                if player.stamina == 0:
+                    player.exhausted = True
+            msgs.append("  You raise your shield." if lo.shield else "  You brace for impact.")
+        elif p_action == "weak_block":
+            player.combo = 0
+            msgs.append("  You weakly raise your guard.")
+        elif p_action == "use":
+            msgs.extend(self._use_item(player, enemy, rng))
+        else:  # unknown key: hesitate
+            player.combo = 0
+
+        # ── enemy action ──
+        hit_taken = False
+        if e_action in ENEMY_THRESHOLD:
+            cost = SC[ENEMY_COST_KEY[e_action]]
+            enemy.spend_sta(cost)
+            if enemy.stamina == 0:
+                enemy.exhausted = True
+            atk = enemy.effective_atk + self._atk_bonus(enemy)
+            if rng.randint(1, 20) + atk > ENEMY_THRESHOLD[e_action]:
+                hit_taken = self._enemy_hits(player, enemy, lo, atk, e_action, p_action, p_def, rng, msgs)
+            else:
+                msgs.append(f"  {enemy.name} misses!")
+        elif e_action in ("defend", "weak_block"):
+            msgs.append(f"  {enemy.name} braces for impact.")
+
+        # guarding and not being hit: catch your breath
+        if p_action == "guard" and not hit_taken:
+            player.regen_sta(SC["regen_guard_idle"])
+            msgs.append("  You held your ground. Stamina recovers.")
+        # ward: a clean turn (no HP lost) recharges it
+        if pst.ward_cap and player.hp >= hp_start and pst.ward < pst.ward_cap:
+            pst.ward = min(pst.ward_cap, pst.ward + pst.ward_regen)
+
+        if p_rec:
+            player.stamina = int(player.max_sta * SC["exhaustion_restore"])
+            player.exhausted = False
+            msgs.append(f"  You catch your breath. STA restored to {player.stamina}.")
+        if e_rec:
+            enemy.stamina = int(enemy.max_sta * SC["exhaustion_restore"])
+            enemy.exhausted = False
+            msgs.append(f"  {enemy.name} catches its breath. STA restored to {enemy.stamina}.")
+        return msgs
+
+    # ── player skills ───────────────────────────────────────────────────
+    def _strike(self, player: Player, enemy: Entity, lo: Loadout, sk: Dict[str, Any], e_action: str,
+                rng: random.Random, msgs: List[str], free: bool = False) -> bool:
+        """One player strike skill.  Returns True if it landed at least once."""
+        pst = _st(player)
+        if sk["slot"] == "spell":
+            if pst.mp < sk["mp"]:
+                msgs.append("  You reach for the spell... but you lack the focus!")
+                player.combo = 0
+                return False
+            pst.mp -= sk["mp"]
+        if not free:
+            player.spend_sta(sk["cost"])
+            if player.stamina == 0:
+                player.exhausted = True
+        power = self._power(lo, sk)
+        w = lo.weapon
+        dtype = sk["type"] if sk["slot"] == "spell" else w["type"]
+        mult_t = type_mult(enemy, dtype)
+        acc = (self.SC["base_acc"] + sk["hit"] + (w["hit"] if sk["slot"] != "spell" else 0)
+               + (lo.stats["agi"] - self.arms["stats"]["base"]) // self.arms["stats"]["agi_acc_div"])
+        landed = False
+        for _ in range(int(sk["hits"])):
+            if rng.randint(1, 20) + acc <= THRESHOLD[sk["slot"]]:
+                continue
+            landed = True
+            player.combo += 1
+            pierce = max(sk["pierce"], self.arms["stats"]["pierce_type"] if dtype == "pierce" else 0.0)
+            eff_def = enemy.effective_defense * (1 - pierce)
+            dmg = int(power * sk["mult"]) + (player.combo - 1) * (1 + w.get("combo_bonus", 0)) - int(eff_def)
+            dmg = max(1, int(dmg * mult_t))
+            if e_action == "defend" and w.get("trait") != "bypass_guard":
+                dmg = max(1, dmg // 2)
+            enemy.take_damage(dmg)
+            tag = " (weak!)" if mult_t > 1 else " (resisted)" if mult_t < 1 else ""
+            msgs.append(f"  {sk['name']}! {dmg} {dtype} damage to {enemy.name}.{tag} (Combo x{player.combo})")
+            stagger = sk["stagger"] + (self.arms["stats"]["blunt_stagger"] if dtype == "blunt" else 0)
+            if stagger:
+                enemy.spend_sta(stagger)
+                if enemy.stamina == 0 and not enemy.exhausted:
+                    enemy.exhausted = True
+                    msgs.append(f"  {enemy.name} is staggered — it will be exhausted next turn!")
+            amount = sk["buildup"] if sk["buildup"] is not None else w["buildup"]
+            kind = BUILDS.get(dtype)
+            if kind and amount:
+                add_buildup(enemy, kind, amount, self.cfg, msgs)
+            for extra_kind, extra_amt in (w.get("extra") or {}).items():
+                add_buildup(enemy, extra_kind, extra_amt, self.cfg, msgs)
+            if enemy.hp <= 0:
+                break
+        if not landed:
+            player.combo = 0
+            msgs.append(f"  {sk['name']} misses. Combo reset.")
+        return landed
+
+    def _heal(self, player: Entity, lo: Loadout, sk: Dict[str, Any]) -> List[str]:
+        pst = _st(player)
+        if pst.mp < sk["mp"]:
+            return ["  You reach for the incantation... but you lack the focus!"]
+        pst.mp -= sk["mp"]
+        player.spend_sta(sk["cost"])
+        if player.stamina == 0:
+            player.exhausted = True
+        base = self.arms["stats"]["base"]
+        amount = int(sk["spell_power"] + sum(c * (lo.stats[s] - base) for s, c in sk.get("scale", {}).items()))
+        healed = max(0, min(amount, player.max_hp - player.hp))
+        player.hp += healed
+        return [f"  {sk['name']}: +{healed} HP."]
+
+    # ── enemy attacks ───────────────────────────────────────────────────
+    def _enemy_hits(self, player: Entity, enemy: Entity, lo: Loadout, atk: int, e_action: str,
+                    p_action: str, p_def: int, rng: random.Random, msgs: List[str]) -> bool:
+        tpl = enemy.template or {}
+        dtype = tpl.get("spell_type", "fire") if e_action == "spell" else tpl.get("damage_type", "slash")
+        phys = dtype in PHYSICAL
+        dmg = max(1, int(atk * ENEMY_MULT[e_action]) - p_def)
+        sh = lo.shield
+        blocked = False
+        countered = False
+        if p_action == "weak_block":
+            dmg = max(1, dmg // 2)
+        elif p_action == "guard" and sh is None:
+            dmg = max(1, dmg // 2)
+        elif p_action == "guard" and sh is not None:
+            g = sh["guard"]
+            if g["kind"] == "parry":
+                if e_action == "attack" and phys:
+                    dmg, countered = 0, True
+            else:
+                red = g["block"] if phys else self.arms["stats"]["magic_block"]
+                dmg = max(1, int(dmg * (1 - red)))
+                blocked = phys
+        elif sh is not None and p_action in self._skills and self._skills[p_action]["kind"] in ("strike", "heal"):
+            red = sh["passive"] if phys else 0.0
+            if red:
+                dmg = max(1, int(dmg * (1 - red)))
+                blocked = True
+        if countered:
+            counter = max(1, int(self._power(lo, self._skills.get("light") or {"slot": "light"}) * 0.6)
+                          - int(enemy.effective_defense))
+            enemy.take_damage(counter)
+            enemy.spend_sta(2)
+            msgs.append(f"  You parry {enemy.name}'s blow and counter for {counter} damage!")
+            return False
+        dmg = crit_amplify(enemy, dmg, tpl, rng)
+        absorbed = hurt(player, dmg, dtype)
+        label = {"attack": f"{enemy.name} attacks", "heavy": f"{enemy.name} strikes heavily",
+                 "spell": f"{enemy.name} hurls a {dtype} spell"}[e_action]
+        ward_note = f" ({absorbed} soaked by your ward)" if absorbed else ""
+        msgs.append(f"  {label} for {dmg} {dtype} damage!{ward_note}")
+        msgs.extend(apply_post_hit(enemy, player, dmg, tpl, self.cfg, rng))
+        if dtype in BUILDS and e_action == "spell":
+            add_buildup(player, BUILDS[dtype], self.arms["buildup"]["enemy_spell"], self.cfg, msgs)
+        cost = 0
+        if blocked and sh is not None:
+            cost = sh["drain"]
+        elif p_action == "guard" and sh is None:
+            cost = self.SC["cost_defend_block"]
+        if cost:
+            player.spend_sta(cost)
+            if player.stamina == 0:
+                player.exhausted = True
+        return True
+
+    # ── display ─────────────────────────────────────────────────────────
+    def hud(self, player: Entity, enemy: Entity) -> List[str]:
+        c = self.color_on
+        hp_c, sta_c, mp_c = (ANSI["green"], ANSI["cyan"], ANSI["magenta"]) if c else ("", "", "")
+        rst = ANSI["reset"] if c else ""
+        pst, est = _st(player), _st(enemy)
+
+        def tags(ent: Entity, state: ArmsState) -> str:
+            parts = [s.kind for s in ent.statuses]
+            parts += [f"{k} {int(v)}/{int(self.arms['buildup']['threshold'])}" for k, v in state.buildup.items() if v]
+            return f"  [{', '.join(parts)}]" if parts else ""
+
+        lines = [
+            f"\n  ── COMBAT ── {player.name} vs {enemy.name} ──",
+            f"  {'You':<6} {bar(player.hp, player.max_hp, color=hp_c, reset=rst)}{tags(player, pst)}",
+            f"  {'':6} {bar(player.stamina, player.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
+        ]
+        if pst.max_mp and pst.loadout is not None and pst.loadout.spells:  # MP only matters to casters
+            lines.append(f"  {'':6} {bar(pst.mp, pst.max_mp, width=10, fill='▒', empty='░', color=mp_c, reset=rst)}  MP")
+        if pst.ward_cap:
+            lines.append(f"  {'':6} {bar(pst.ward, pst.ward_cap, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  WARD")
+        lines += [
+            f"  {'Foe':<6} {bar(enemy.hp, enemy.max_hp, color=hp_c, reset=rst)}  ATK {enemy.effective_atk}  DEF {enemy.effective_defense}{tags(enemy, est)}",
+            f"  {'':6} {bar(enemy.stamina, enemy.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
+        ]
+        return lines
+
+
+# ─────────────────────────────────────────────────────────────────────────
+#  Headless duel (used by scripts/matrix.py and tests)
+# ─────────────────────────────────────────────────────────────────────────
+
+Policy = Callable[["ArmsCombatMode", Player, Entity, str], str]
+
+
+def duel_policy(mode: ArmsCombatMode, player: Player, enemy: Entity, intent: str) -> str:
+    """A modestly smart, weapon-agnostic player (same rules for every weapon).
+
+    Heal when low, cast the best spell if the main hand is a staff, guard
+    against telegraphed heavies unless the weapon can interrupt them, punish a
+    defender with a heavy blow, parry attacks with a buckler, else light.
+    """
+    skills = mode._skills
+    st = _st(player)
+    lo = st.loadout
+    assert lo is not None
+    w = lo.weapon
+    if player.hp < player.max_hp * 0.4 and player.has_consumable("potion"):
+        return "use"
+    heals = [a for a, s in skills.items() if s["kind"] == "heal" and st.mp >= s["mp"]]
+    if heals and player.hp < player.max_hp * 0.5:
+        return heals[0]
+    casts = [a for a, s in skills.items()
+             if s.get("slot") == "spell" and s["kind"] == "strike" and st.mp >= s["mp"]]
+    if casts:
+        def expected(a: str) -> float:  # what a cast should do, resist and weakness included
+            sk = skills[a]
+            return mode._power(lo, sk) * sk["mult"] * type_mult(enemy, sk["type"])
+
+        normal = [a for a in casts if not a.endswith("c")]
+        charged = [a for a in casts if a.endswith("c")]
+        # charged spells only to finish a foe or to hit one that is exhausted (exposed)
+        finishers = [a for a in charged if enemy.exhausted or expected(a) >= enemy.hp]
+        if finishers and player.stamina >= 4:
+            return max(finishers, key=expected)
+        if normal:
+            return max(normal, key=lambda a: expected(a) / max(1, skills[a]["mp"]))
+    interrupts = w.get("trait") in ("first_strike", "opener")
+    parry = bool(lo.shield and lo.shield["guard"]["kind"] == "parry")
+    if intent == "heavy" and interrupts and "light" in skills:
+        return "light"
+    if intent == "heavy" and player.stamina >= 6 and not parry:
+        return "guard"
+    if intent == "attack" and parry and player.stamina >= 3:
+        return "guard"
+    if intent == "defend" and player.stamina >= 8 and "heavy" in skills:
+        return "heavy"
+    if "art" in skills and player.stamina >= 10:
+        return "art"
+    return "light"
+
+
+def run_duel(cfg: Dict[str, Any], weapon_id: str, enemy_id: str, *, rng: random.Random,
+             offhand_id: Optional[str] = None, policy: Optional[Policy] = None,
+             potions: int = 0, max_turns: int = 80) -> Dict[str, Any]:
+    """Fight one headless duel; no IO, no prompts.  Returns the outcome."""
+    mode = ArmsCombatMode(cfg)
+    player = make_player(cfg, weapon_id, offhand_id, potions=potions)
+    template = cfg["arms"]["enemies"][enemy_id]
+    enemy = make_combatant(cfg, mode, template, 1, 1.0, None)
+    mode.start_combat(player)
+    pol = policy or duel_policy
+    turns = 0
+    while player.hp > 0 and enemy.hp > 0 and turns < max_turns:
+        e_action = mode.pick_enemy_action(enemy, template["ai"], rng)
+        mode.reveal_intent(enemy, e_action)
+        forced = mode.forced_action(player)
+        action = forced[0] if forced else pol(mode, player, enemy, e_action)
+        mode.resolve(player, enemy, action, e_action, rng)
+        turns += 1
+    won = enemy.hp <= 0 < player.hp
+    return {"win": won, "turns": turns, "hp_left": (player.hp / player.max_hp) if won else 0.0}

@@ -37,5 +37,6 @@ def available_combat_modes() -> List[str]:
 
 # ── register the built-in modes ─────────────────────────────────────────
 # Imported after register_combat_mode exists so the decorators can fire.
+from dark_rpg.combat import arms  # noqa: E402,F401
 from dark_rpg.combat import posture  # noqa: E402,F401
 from dark_rpg.combat import stamina  # noqa: E402,F401

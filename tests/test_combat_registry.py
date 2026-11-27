@@ -34,7 +34,7 @@ def test_plugin_registry_basics():
 
 
 def test_builtin_combat_modes_are_registered():
-    assert set(available_combat_modes()) == {"stamina", "posture"}
+    assert set(available_combat_modes()) == {"stamina", "posture", "arms"}
     for key in available_combat_modes():
         assert issubclass(get_combat_mode.__globals__["COMBAT_MODES"].get(key), CombatMode)
 

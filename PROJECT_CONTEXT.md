@@ -3,7 +3,7 @@
 Orientation snapshot for agents/humans. Conventions → [AGENTS.md](AGENTS.md). Player-facing docs → [README.md](README.md). Counts that rot (tests, events, enemies) are deliberately not hard-coded here — run the commands below.
 
 ## Overview
-Terminal turn-based dungeon-crawl RPG, pure Python (stdlib only at runtime). 10 floors, scaled enemies with special abilities, rarity-based gear, consumables, plugin room events, a re-scaled final boss. Two swappable combat modes: **stamina** (simultaneous, hidden intent) and **posture** (intent revealed first; deflect/break mechanics).
+Terminal turn-based dungeon-crawl RPG, pure Python (stdlib only at runtime). 10 floors, scaled enemies with special abilities, rarity-based gear, consumables, plugin room events, a re-scaled final boss. Two swappable combat modes: **stamina** (simultaneous resolution, intent revealed first, stamina economy) and **posture** (intent revealed first; deflect/break mechanics). A third, **arms** (prototype), is stamina rules plus equipment-driven skill slots (weapons, shields, staff spells); see [docs/CONTENT_DESIGN.md](docs/CONTENT_DESIGN.md). Design drafts for further modes: [docs/PLAN_WANDERER.md](docs/PLAN_WANDERER.md).
 
 **Long-term goal:** explore a deflection-centric combat system (Sekiro × Dark Souls, turn-based first) and learn the limits of terminal games. See "Deflection" in AGENTS.md.
 
@@ -32,7 +32,10 @@ uv run ruff check src tests scripts      # E/F baseline
 uv run mypy                              # clean as of 2026-10-04
 uv run python scripts/simulate.py --runs 200 --policy smart --all-modes
 python run.py | dark-rpg [--combat-mode posture] [--list-modes] [--list-events]
+python scripts/arena.py                  # playtest the 'arms' mode: pick weapon, off-hand, enemy
+python scripts/matrix.py --runs 300 --check   # weapon x enemy matrix (docs/MATRIX_RESULTS.md)
 ```
+Every `python run.py` / `arena.py` run writes a run log (JSONL, replayable seed, crashes with traceback): [docs/LOGGING.md](docs/LOGGING.md).
 CI (`.github/workflows/ci.yml`): lint job (ruff + mypy) and test job (pytest, 50-run simulation smoke, wheel build + config.json-in-wheel check).
 
 ## Key architecture
