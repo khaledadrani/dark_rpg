@@ -71,6 +71,12 @@ class Game:
         self.stats = RunStats()
         self.player: Optional[Player] = None
 
+    def _log(self, kind: str, **data: Any) -> None:
+        """Write a structured record to the run log, if one is attached."""
+        runlog = getattr(self.io, "runlog", None)
+        if runlog:
+            runlog.event(kind, **data)
+
     # ═══════════════════════════════════════════════════════════════════
     #  COMBAT
     # ═══════════════════════════════════════════════════════════════════
@@ -97,6 +103,10 @@ class Game:
         player.template = {}  # the player has no special abilities
         mode.start_combat(player)
         self.stats.fights += 1
+        self._log("combat_start", mode=mode.key, floor=floor, room=room_num, enemy=enemy.name,
+                  enemy_hp=enemy.hp, enemy_atk=enemy.atk, enemy_def=enemy.defense,
+                  player_hp=player.hp, player_max_hp=player.max_hp)
+        turn = 0
 
         while enemy.hp > 0 and player.hp > 0:
             self.io.clear()
@@ -142,6 +152,7 @@ class Game:
                     action = mode.idle_action()
                 elif choice.strip().lower() == "f":
                     result = self._try_flee(player, enemy)
+                    self._log("combat_flee", enemy=enemy.name, result=result)
                     if result == "fled":
                         return "fled"
                     continue
@@ -151,16 +162,26 @@ class Game:
                     self.io.slow_out("  Invalid input — you hesitate.")
                     action = mode.idle_action()
 
-            for msg in mode.resolve(player, enemy, action, e_action, self.rng):
+            turn += 1
+            before = {"player_hp": player.hp, "player_sta": player.stamina,
+                      "enemy_hp": enemy.hp, "enemy_sta": enemy.stamina}
+            msgs = mode.resolve(player, enemy, action, e_action, self.rng)
+            for msg in msgs:
                 self.io.slow_out(msg)
+            self._log("combat_turn", turn=turn, enemy=enemy.name, player_action=action,
+                      enemy_action=e_action, before=before,
+                      after={"player_hp": player.hp, "player_sta": player.stamina,
+                             "enemy_hp": enemy.hp, "enemy_sta": enemy.stamina},
+                      messages=msgs)
 
             if 0 < player.hp <= 4:
                 self.io.slow_out("  ⚠  You're barely standing...")
             self.io.pause()
 
-        if player.hp > 0:
-            return self._reward(player, enemy, room_num)
-        return "dead"
+        result = self._reward(player, enemy, room_num) if player.hp > 0 else "dead"
+        self._log("combat_end", enemy=enemy.name, result=result, turns=turn,
+                  player_hp=player.hp, enemy_hp=enemy.hp)
+        return result
 
     def _try_flee(self, player: Player, enemy: Any) -> str:
         """Attempt to flee; returns ``"fled"`` or ``"stayed"``.

@@ -91,14 +91,21 @@ class GameIO:
         self._print_fn = print_fn or builtins.print
         self._sleep_fn = sleep_fn or time.sleep
         self._clear_fn = clear_fn or _default_clear
+        # optional run log (dark_rpg.runlog): when set, every output line and
+        # every answer is recorded whole, whatever the terminal shows.
+        self.runlog: Any = None
 
     # ── output ──────────────────────────────────────────────────────────
     def out(self, text: str = "") -> None:
         """Print a plain line."""
+        if self.runlog:
+            self.runlog.event("output", text=text)
         self._print_fn(text)
 
     def slow_out(self, text: str = "", delay: Optional[float] = None) -> None:
         """Print with a typewriter effect; instant when delay <= 0."""
+        if self.runlog:
+            self.runlog.event("output", text=text)
         delay = self.slow_print_delay if delay is None else delay
         if delay <= 0:
             self._print_fn(text)
@@ -123,9 +130,13 @@ class GameIO:
         so piping ``</dev/null`` is safe.
         """
         try:
-            return self._input_fn(prompt)
+            answer = self._input_fn(prompt)
         except EOFError:
-            return ""
+            answer = ""
+        if self.runlog:
+            self.runlog.event("input", prompt_kind=prompt.kind, prompt=prompt.text,
+                              state=prompt.state, answer=answer)
+        return answer
 
     def pause(self, msg: str = "Press Enter to continue...") -> str:
         return self.ask(Prompt("pause", f"\n{msg}"))
@@ -173,4 +184,7 @@ class GameIO:
             self._print_fn()
             return result[0]
         self._print_fn("\n  ⏱  Time's up! You hesitate.")
+        if self.runlog:
+            self.runlog.event("input", prompt_kind=prompt.kind, prompt=prompt.text,
+                              state=prompt.state, answer=None, timed_out=True)
         return None

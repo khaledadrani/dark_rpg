@@ -13,8 +13,10 @@ overridden with ``--config`` / ``--save`` or the ``DARK_RPG_SAVE`` env var.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import random
 import sys
+from pathlib import Path
 from typing import List, Optional
 
 from dark_rpg.app import Game
@@ -22,6 +24,7 @@ from dark_rpg.combat import available_combat_modes
 from dark_rpg.config import ConfigError, load_config
 from dark_rpg.io import GameIO
 from dark_rpg.paths import default_save_path, resolve_config_path
+from dark_rpg.runlog import open_run_log
 from dark_rpg.world.events import event_ids
 
 
@@ -78,9 +81,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         save_path = args.save
 
-    rng = random.Random(args.seed)
-    game = Game(cfg, io=GameIO(cfg), rng=rng, save_path=save_path)
-    game.run()
+    # An unseeded run still gets a seed, so the run log can replay it.
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
+    rng = random.Random(seed)
+    io = GameIO(cfg)
+    io.runlog = open_run_log(
+        seed=seed, argv=list(sys.argv[1:] if argv is None else argv),
+        combat_mode=cfg["game"].get("combat_mode"), config_path=str(config_path),
+        config_sha256=hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
+    )
+    game = Game(cfg, io=io, rng=rng, save_path=save_path)
+    try:
+        result = game.run()
+        io.runlog.event("run_end", outcome=result.outcome, result=result.as_dict())
+    except KeyboardInterrupt:
+        io.runlog.event("interrupted")
+        raise
+    except Exception as exc:  # any crash is recorded whole, then re-raised
+        io.runlog.crash(exc)
+        raise
+    finally:
+        io.runlog.close()
     return 0
 
 
