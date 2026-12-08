@@ -8,6 +8,7 @@ do better or worse against each enemy the way the design says, and by how much?
     python scripts/matrix.py --runs 200
     python scripts/matrix.py --runs 300 --loadouts longsword,longsword+buckler,sorcerer_staff+ashen_talisman
     python scripts/matrix.py --enemies hollow,beastman --check
+    python scripts/matrix.py --loadouts longsword,longsword@fire,longsword@cold+heater   # weapon[@infusion][+offhand]
 
 Metric: ``hp`` = average HP left as a share of max HP, counting a loss as 0.
 It separates "won easily" from "barely won", which win rate alone cannot.
@@ -49,9 +50,11 @@ def rate(delta: float) -> str:
     return "0"
 
 
-def parse(spec: str) -> Tuple[str, str | None]:
-    weapon, _, offhand = spec.partition("+")
-    return weapon, offhand or None
+def parse(spec: str) -> Tuple[str, str | None, str | None]:
+    """``weapon[@infusion][+offhand]``, e.g. ``longsword@fire+heater``."""
+    left, _, offhand = spec.partition("+")
+    weapon, _, infusion = left.partition("@")
+    return weapon, infusion or None, offhand or None
 
 
 def main() -> int:
@@ -73,12 +76,12 @@ def main() -> int:
     # results[loadout][enemy] = (win%, hp%, turns)
     results: Dict[str, Dict[str, Tuple[float, float, float]]] = {}
     for spec in loadouts:
-        weapon, offhand = parse(spec)
+        weapon, infusion, offhand = parse(spec)
         results[spec] = {}
         for enemy in enemies:
             wins = hp = turns = 0.0
             for i in range(args.runs):
-                r = run_duel(cfg, weapon, enemy, offhand_id=offhand, potions=args.potions,
+                r = run_duel(cfg, weapon, enemy, offhand_id=offhand, potions=args.potions, infusion=infusion,
                              rng=random.Random(args.seed + i))
                 wins += r["win"]
                 hp += r["hp_left"]
@@ -97,7 +100,7 @@ def main() -> int:
         return 0
 
     # family ratings vs the design (plain weapons only: shields/talismans change the family)
-    plain = [s for s in loadouts if "+" not in s]
+    plain = [s for s in loadouts if "+" not in s and "@" not in s]
     fam_of = {s: arms["weapons"][s]["family"] for s in plain}
     families = sorted(set(fam_of.values()))
     print("\nFamily rating vs design   (got / design; * = differs by one step, ** = two or more)")

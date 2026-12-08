@@ -86,3 +86,36 @@ ranged            ++/+  *         ++/+  *          ++/-             +/+         
 
 ## Not covered yet
 Freeze, shock and frenzy (only bleed, burn, poison). Equip load (a heavy shield only costs stamina, `sta_penalty`). Talisman incantations beyond one healing spell. Two-turn charged spells. MP refill at a bonfire.
+
+## Slice 2: infusions (2026-12-08)
+
+Enemies now build statuses on you (`buildup_on_hit`), so the Beastman and Shadow Knight rows are harder than in the tables above (plain long sword vs Beastman: 60% -> 42%).
+
+```
+python scripts/matrix.py --runs 300 --loadouts longsword,longsword@heavy,longsword@keen,longsword@blood,longsword@lightning,mace,mace@cold,mace@lightning,dagger,dagger@poison
+```
+```
+                                hollow     ember_hollow     venom_hollow         beastman    shadow_knight  soul_contractor
+longsword               100/ 80/   4   100/ 67/   5   100/ 69/   5    42/ 11/   8     2/  0/  13     0/  0/  11
+longsword@heavy         100/ 79/   4    99/ 66/   5    99/ 68/   5    40/ 10/   8     4/  0/  13     0/  0/  11
+longsword@keen          100/ 84/   3   100/ 75/   4   100/ 76/   4    63/ 17/   7    22/  3/  13     0/  0/  11
+longsword@fire          100/ 84/   4    54/ 14/  13   100/ 67/   6    48/ 13/   8     1/  0/  13     0/  0/  13
+longsword@cold          100/ 75/   6   100/ 76/   4    99/ 62/   6    28/  7/   9     0/  0/  14     0/  0/  12
+longsword@lightning     100/ 80/   5    99/ 69/   6   100/ 70/   6    43/ 14/  10    25/  7/  19     0/  0/  14
+longsword@poison        100/ 77/   5   100/ 64/   6    99/ 57/   7    22/  5/   9     1/  0/  13     0/  0/  11
+longsword@blood         100/ 77/   5   100/ 68/   5   100/ 69/   5    52/ 15/   8     8/  1/  13     0/  0/  11
+longsword@occult        100/ 71/   6    97/ 52/   7    98/ 54/   7     7/  1/  10     0/  0/  13     1/  0/  11
+mace                    100/ 81/   4   100/ 82/   3    99/ 76/   4    45/ 14/   9    61/ 20/  12     2/  0/  12
+mace@cold               100/ 80/   4   100/ 79/   4   100/ 69/   5    40/ 13/   9    17/  3/  14     3/  0/  12
+mace@lightning          100/ 80/   4    99/ 67/   5    99/ 69/   5    50/ 16/   9    44/ 14/  17     5/  1/  13
+dagger                  100/ 83/   4   100/ 78/   4   100/ 79/   4    56/ 14/   8     4/  0/  13     7/  1/  10
+dagger@poison           100/ 83/   4   100/ 76/   4   100/ 73/   5    48/ 11/   9    23/  4/  12     5/  0/  10
+```
+(`heavy`/`keen` rows are after lowering their scaling to x0.6; the first try at x1.15 made Keen win 87% vs the Beastman.)
+
+What it says:
+1. **Matchups show up where designed.** Lightning (shock) is the long sword's answer to the Shadow Knight (25% vs 2%). Cold beats Fire against the Ember Hollow (76% vs 14% HP left: it resists fire, is weak to frost). Poison raises a dagger's win rate against the knight from 4% to 23%.
+2. **Elemental infusions trade away the base weapon's strength.** Cold on a mace removes blunt's stagger and shatter, so it drops from 61% to 17% vs the knight.
+3. **Keen still leads** because Agility also adds accuracy. Untested by a human; your call after playing.
+4. **Occult is weak everywhere.** Frenzy's random actions help the enemy as often as they hurt it. Candidate for its own rule or more power.
+5. **The boss is still nearly unbeatable without potions** for a long sword (0% in every infusion).

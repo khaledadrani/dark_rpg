@@ -263,7 +263,7 @@
   "arms": {
     "_note": "Prototype content for the 'arms' combat mode (docs/CONTENT_DESIGN.md). Every number is a first guess: tune with scripts/matrix.py, never by hand.",
     "default_weapon": "longsword",
-    "preset": { "weapon": "longsword", "offhand": "heater" },
+    "preset": { "weapon": "longsword", "offhand": "heater", "infusion": null },
     "stamina": {
       "enemy_pool": 16, "default_pool": 16, "base_acc": 5, "regen_guard_idle": 4, "exhaustion_restore": 0.75,
       "cost_flee_fail": 4, "cost_attack": 2, "cost_heavy": 4, "cost_spell": 3, "cost_defend_block": 2
@@ -274,7 +274,18 @@
       "fit_vit": 3, "fit_end": 3, "fit_free": 14
     },
     "builds": { "standard": { "vit": 11, "end": 11, "str": 12, "agi": 12, "int": 8, "arc": 8 } },
-    "buildup": { "threshold": 20, "bleed_burst_pct": 0.12, "enemy_spell": 12 },
+    "buildup": { "threshold": 20, "bleed_burst_pct": 0.12, "enemy_spell": 12,
+                 "control_turns": { "freeze": 2, "shock": 2, "frenzy": 2 }, "freeze_shatter": 1.5 },
+    "infusions": {
+      "heavy":     { "name": "Heavy",     "scale_to": "str", "scale_mult": 0.6 },
+      "keen":      { "name": "Keen",      "scale_to": "agi", "scale_mult": 0.6 },
+      "fire":      { "name": "Fire",      "type": "fire",   "power_mult": 0.9,  "buildup": 8,  "scale_add": { "int": 0.1 } },
+      "cold":      { "name": "Cold",      "type": "frost",  "power_mult": 0.9,  "buildup": 8,  "scale_add": { "int": 0.1 } },
+      "lightning": { "name": "Lightning", "type": "shock",  "power_mult": 0.9,  "buildup": 6,  "scale_add": { "arc": 0.1 } },
+      "poison":    { "name": "Poison",    "type": "toxic",  "power_mult": 0.85, "buildup": 10, "scale_add": { "arc": 0.1 } },
+      "blood":     { "name": "Blood",     "power_mult": 0.9, "extra": { "bleed": 8 }, "scale_add": { "arc": 0.1 } },
+      "occult":    { "name": "Occult",    "type": "arcane", "power_mult": 0.85, "buildup": 7,  "scale_add": { "arc": 0.2 } }
+    },
     "charged": { "mult": 1.7, "mp": 2, "sta": 2, "hit": -1, "buildup": 1.5 },
     "families": {
       "quick":    { "light": { "cost": 1, "hit": 1 },  "heavy": { "cost": 3, "mult": 1.6, "hit": -1 },
@@ -320,31 +331,35 @@
       "tower":   { "name": "Tower shield",  "kind": "shield", "weight": 16, "sta_penalty": 4, "passive": 0.25, "drain": 2, "guard": { "kind": "bulwark", "cost": 3, "block": 0.8 } }
     },
     "talismans": {
-      "ashen_talisman": { "name": "Ashen talisman", "kind": "talisman", "weight": 1, "slots": 1, "spells": ["mending"] }
+      "ashen_talisman": { "name": "Ashen talisman", "kind": "talisman", "weight": 1, "slots": 2, "spells": ["mending", "rejuvenate"] }
     },
     "spells": {
       "soul_dart": { "name": "Soul Dart", "type": "arcane", "mp": 4, "cost": 1, "base": 3, "scale": { "int": 0.35 }, "hit": 3 },
       "firebolt":  { "name": "Firebolt",  "type": "fire",   "mp": 5, "cost": 1, "base": 3, "scale": { "int": 0.3 }, "hit": 2, "buildup": 14 },
-      "mending":   { "name": "Mending",   "kind": "heal",   "mp": 4, "cost": 1, "base": 10, "scale": { "arc": 0.8 } }
+      "mending":   { "name": "Mending",   "kind": "heal",   "mp": 4, "cost": 1, "base": 10, "scale": { "arc": 0.8 } },
+      "rejuvenate": { "name": "Rejuvenate", "kind": "regen", "mp": 3, "cost": 1 }
     },
     "enemies": {
       "hollow":        { "name": "Hollow", "hp": 30, "atk": 7, "defense": 1, "xp": 8, "gold": [1, 4],
                          "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "slash", "weak": ["fire"] },
       "ember_hollow":  { "name": "Ember Hollow", "hp": 34, "atk": 7, "defense": 1, "xp": 14, "gold": [2, 6],
                          "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "slash",
-                         "status_on_hit": { "burn": 3 }, "resist": ["fire"], "weak": ["blunt"], "status_resist": { "burn": 99 } },
+                         "buildup_on_hit": { "burn": 10 }, "resist": ["fire"], "weak": ["blunt", "frost"],
+                         "status_resist": { "burn": 99, "freeze": 0.7 } },
       "venom_hollow":  { "name": "Venom Hollow", "hp": 34, "atk": 7, "defense": 1, "xp": 14, "gold": [2, 6],
                          "ai": { "attack": 60, "heavy": 10, "defend": 30 }, "damage_type": "pierce",
-                         "status_on_hit": { "poison": 2 }, "status_resist": { "poison": 99 } },
+                         "buildup_on_hit": { "poison": 10 }, "status_resist": { "poison": 99 } },
       "beastman":      { "name": "Beastman", "hp": 56, "atk": 9, "defense": 2, "xp": 40, "gold": [8, 18],
                          "ai": { "attack": 35, "heavy": 45, "defend": 20 }, "damage_type": "slash",
-                         "weak": ["fire"], "status_resist": { "bleed": 0.6 } },
+                         "buildup_on_hit": { "bleed": 8 }, "weak": ["fire"], "status_resist": { "bleed": 0.6 } },
       "shadow_knight": { "name": "Shadow Knight", "hp": 78, "atk": 9, "defense": 6, "xp": 70, "gold": [15, 30],
                          "ai": { "attack": 35, "heavy": 25, "defend": 40 }, "damage_type": "slash",
-                         "weak": ["blunt"], "type_mult": { "pierce": 0.7 }, "status_resist": { "bleed": 2.0 } },
+                         "buildup_on_hit": { "bleed": 5 }, "weak": ["blunt"], "type_mult": { "pierce": 0.7 },
+                         "status_resist": { "bleed": 2.0, "shock": 0.7, "freeze": 1.5 } },
       "soul_contractor": { "name": "Soul Contractor Demon", "hp": 100, "atk": 8, "defense": 3, "xp": 300, "gold": [80, 140],
                          "ai": { "attack": 45, "heavy": 35, "defend": 20 }, "damage_type": "slash", "spell_type": "fire",
-                         "weak": ["arcane"], "resist": ["fire"], "status_resist": { "burn": 99, "bleed": 2.5 },
+                         "buildup_on_hit": { "bleed": 6 }, "weak": ["arcane"], "resist": ["fire"],
+                         "status_resist": { "burn": 99, "bleed": 2.5, "freeze": 2.0, "shock": 1.5, "frenzy": 2.0 },
                          "phases": [
                            { "below": 1.0,  "ai": { "attack": 45, "heavy": 35, "defend": 20 } },
                            { "below": 0.66, "ai": { "attack": 25, "heavy": 20, "spell": 45, "defend": 10 }, "atk_bonus": 1,

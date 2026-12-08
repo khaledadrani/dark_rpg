@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from dark_rpg.app import Game
-from dark_rpg.combat.arms import build_weapon, make_player
+from dark_rpg.combat.arms import NOT_INFUSABLE, build_weapon, make_player
 from dark_rpg.config import ConfigError, load_config
 from dark_rpg.io import GameIO, Prompt
 from dark_rpg.paths import resolve_config_path
@@ -45,7 +45,7 @@ def pick(io: GameIO, title: str, options: Sequence[str], labels: Sequence[str]) 
 
 def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Optional[str] = None,
               offhand: Optional[str] = None, enemy: Optional[str] = None, potions: int = 3,
-              pick_loadout: bool = False) -> List[str]:
+              pick_loadout: bool = False, infusion: Optional[str] = None) -> List[str]:
     """Fight until the player says stop.  Returns the result of each fight.
 
     The loadout comes from ``config.json -> arms.preset`` unless *pick_loadout*
@@ -61,6 +61,8 @@ def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Op
         weapon = preset["weapon"]
         if offhand is None:
             offhand = preset.get("offhand") or "none"
+        if infusion is None:
+            infusion = preset.get("infusion") or "none"
         io.out("\n  Using the preset loadout (pass --pick to choose another).")
 
     while True:
@@ -72,10 +74,18 @@ def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Op
             pool = {**arms["shields"], **arms["talismans"]}
             oid = pick(io, "Off-hand", ["none", *pool], ["Nothing", *(p["name"] for p in pool.values())])
             oid = None if oid == "none" else oid
+        iid = None if infusion == "none" else infusion
+        if infusion is None and build_weapon(cfg, wid)["family"] not in NOT_INFUSABLE and arms.get("infusions"):
+            infs = arms["infusions"]
+            iid = pick(io, "Infusion", ["none", *infs], ["None (standard)", *(
+                f"{i['name']:<10} " + (f"{i['type']} damage" if "type" in i else
+                                       f"{i['scale_to']} scaling" if "scale_to" in i else "adds bleed")
+                for i in infs.values())])
+            iid = None if iid == "none" else iid
         eid = enemy or pick(io, "Enemy", list(arms["enemies"]), [
             f"{e['name']:<22} HP {e['hp']:<4} ATK {e['atk']:<3} DEF {e['defense']}" for e in arms["enemies"].values()])
 
-        player = make_player(cfg, wid, oid, potions=potions)
+        player = make_player(cfg, wid, oid, potions=potions, infusion=iid)
         lo = player.arms.loadout
         io.out(f"\n  You carry: {lo.weapon['name']}" + (f" + {lo.offhand['name']}" if lo.offhand else "")
                + f"   HP {player.max_hp}   stats {lo.stats}   potions {potions}")
@@ -95,6 +105,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--weapon")
     ap.add_argument("--offhand", help="a shield or talisman id, or 'none'")
     ap.add_argument("--pick", action="store_true", help="choose the loadout instead of using arms.preset")
+    ap.add_argument("--infusion", help="an arms.infusions id (fire, cold, lightning, poison, blood, occult, heavy, keen) or 'none'")
     ap.add_argument("--enemy")
     ap.add_argument("--potions", type=int, default=3)
     ap.add_argument("--seed", type=int, default=None)
@@ -117,7 +128,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                              config_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest())
     try:
         results = run_arena(cfg, io, random.Random(seed), weapon=args.weapon, offhand=args.offhand,
-                            enemy=args.enemy, potions=args.potions, pick_loadout=args.pick)
+                            enemy=args.enemy, potions=args.potions, pick_loadout=args.pick,
+                            infusion=args.infusion)
         io.runlog.event("run_end", outcome="arena", results=results)
     except KeyboardInterrupt:
         io.runlog.event("interrupted")

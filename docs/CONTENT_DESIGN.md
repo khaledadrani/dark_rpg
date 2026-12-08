@@ -188,6 +188,29 @@ Differences from the draft above:
 - **Not built yet:** freeze, shock, frenzy; equip load (a heavy shield costs stamina instead, `sta_penalty`); MP refill at a bonfire (MP refills at the start of each fight); two-turn charged spells.
 - **New state is kept off the player's saved data** (`Entity.arms`, dropped by `Player.to_dict`), so save files are unchanged.
 
+### 6.6c Slice 2 (2026-12-08): all six statuses, infusions
+- **All six statuses work.** Bleed, burn, poison as before. New, each lasting the next **2 turns** (`arms.buildup.control_turns`):
+  - **Shock = stagger.** The target cannot act (forced weak block). Same idea as being exhausted, longer.
+  - **Frenzy.** The target's action is picked at random: an enemy ignores its usual pattern, the player gets a random weapon action or guard.
+  - **Freeze.** No heavy attacks (a heavy becomes a normal one), and blunt or heavy hits on the frozen target deal x1.5 (`freeze_shatter`). This differs from the 6.4 draft ("next action forced weak") so freeze and shock are not the same effect.
+- **Enemy statuses now fill your bar first** (`buildup_on_hit`), the same way you fill theirs. Ember Hollow: burn 10 per hit. Venom Hollow: poison 10. Beastman bleed 8, Shadow Knight bleed 5, the boss bleed 6. Before, the first two applied their status on every hit, with no warning.
+- **Regen has a source:** the Rejuvenate incantation (Ashen talisman now holds 2).
+- **Infusions** (`arms.infusions`): a recipe applied to any melee weapon, not a new weapon. 8 recipes x 16 weapons = 128 variants. Name becomes "Fire Long sword". Bows, crossbows and staffs cannot be infused.
+
+| Infusion | Damage type (status it builds) | Other change |
+|---|---|---|
+| Heavy | unchanged | all scaling moved to Strength (x0.6) |
+| Keen | unchanged | all scaling moved to Agility (x0.6) |
+| Fire | fire (burn) | power x0.9, +Int scaling |
+| Cold | frost (freeze) | power x0.9, +Int scaling |
+| Lightning | shock (stagger) | power x0.9, +Arc scaling |
+| Poison | toxic (poison) | power x0.85, +Arc scaling |
+| Blood | unchanged (keeps slash) | extra bleed 8 per hit, power x0.9 |
+| Occult | arcane (frenzy) | power x0.85, +Arc scaling |
+
+  Trade-off by design: an elemental infusion on a slash weapon loses bleed, and on a mace it loses blunt's stagger and shatter.
+- Set it with `arms.preset.infusion`, `dark-rpg --prototype --infusion fire`, or pick it with `--pick`. Matrix: `longsword@fire+heater`.
+
 ### 6.7 Build order (vertical slices)
 This is a content system, not one prototype feature. Build it in slices, each ending with `simulate.py` numbers:
 1. Skill module, damage type tag, MP, 3 weapons, Hollow, bleed and burn, one staff with 2 spells.

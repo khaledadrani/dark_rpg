@@ -68,6 +68,8 @@ _ARMS_KEYS = {
     "families", "weapons", "shields", "talismans", "spells", "enemies",
 }
 _ARMS_STATS = {"vit", "end", "str", "agi", "int", "arc"}
+_ARMS_TYPES = {"slash", "pierce", "blunt", "fire", "frost", "shock", "toxic", "arcane"}
+_ARMS_STATUSES = {"bleed", "burn", "poison", "freeze", "shock", "frenzy"}
 
 
 def _validate_arms(arms: Any, errors: list[str]) -> None:
@@ -92,6 +94,14 @@ def _validate_arms(arms: Any, errors: list[str]) -> None:
             errors.append("arms.preset.offhand must be null or name a shield or talisman")
         elif preset.get("offhand") and arms["weapons"][preset["weapon"]].get("two_handed"):
             errors.append("arms.preset: a two-handed weapon cannot have an offhand")
+        elif preset.get("infusion") not in (None, *arms.get("infusions", {})):
+            errors.append("arms.preset.infusion must be null or name an entry in arms.infusions")
+    # optional: infusions (weapon recipes); their damage type must be a known one
+    for iid, inf in arms.get("infusions", {}).items():
+        if "type" in inf and inf["type"] not in _ARMS_TYPES:
+            errors.append(f"arms.infusions[{iid!r}].type must be one of {sorted(_ARMS_TYPES)}")
+        if "scale_to" in inf and inf["scale_to"] not in _ARMS_STATS:
+            errors.append(f"arms.infusions[{iid!r}].scale_to must be one of {sorted(_ARMS_STATS)}")
     for wid, w in arms["weapons"].items():
         if w.get("family") not in families:
             errors.append(f"arms.weapons[{wid!r}].family must be one of {sorted(families)}")
@@ -113,6 +123,9 @@ def _validate_arms(arms: Any, errors: list[str]) -> None:
         for key in _ENEMY_KEYS:
             if key not in enemy:
                 errors.append(f"arms.enemies[{eid!r}] missing key {key!r}")
+        bad = set(enemy.get("buildup_on_hit", {})) - _ARMS_STATUSES
+        if bad:
+            errors.append(f"arms.enemies[{eid!r}].buildup_on_hit has unknown statuses {sorted(bad)}")
 
 
 def validate_config(cfg: Any) -> None:
