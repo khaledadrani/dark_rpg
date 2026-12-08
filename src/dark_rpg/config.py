@@ -123,6 +123,10 @@ def _validate_arms(arms: Any, errors: list[str]) -> None:
         for key in _ENEMY_KEYS:
             if key not in enemy:
                 errors.append(f"arms.enemies[{eid!r}] missing key {key!r}")
+        # shown on the fight screen next to the player's, and the base for
+        # contested rolls (docs/DEFENSE_DESIGN.md 4b), so all six or none
+        if "attrs" in enemy and set(enemy["attrs"]) != _ARMS_STATS:
+            errors.append(f"arms.enemies[{eid!r}].attrs must set exactly {sorted(_ARMS_STATS)}")
         bad = set(enemy.get("buildup_on_hit", {})) - _ARMS_STATUSES
         if bad:
             errors.append(f"arms.enemies[{eid!r}].buildup_on_hit has unknown statuses {sorted(bad)}")

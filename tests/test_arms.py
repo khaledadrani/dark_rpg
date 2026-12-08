@@ -146,6 +146,42 @@ def test_hud_shows_a_bleed_bar_with_the_real_threshold(cfg):
     assert "/20" not in hud
 
 
+def test_active_status_is_coloured_like_its_bar(cfg):
+    """Requested 2026-12-08: once a status triggers, its tag keeps the bar's colour."""
+    from dark_rpg.ui import ANSI
+    mode = ArmsCombatMode(cfg, color_on=True)
+    player = make_player(cfg, "longsword")
+    knight = _enemy(cfg, "shadow_knight")
+    mode.start_combat(player)
+    add_buildup(knight, "shock", 100, cfg, [])
+    add_buildup(knight, "poison", 100, cfg, [])
+    hud = "\n".join(mode.hud(player, knight))
+    assert f"{ANSI['yellow']}shock 2t{ANSI['reset']}" in hud
+    assert f"{ANSI['green']}poison{ANSI['reset']}" in hud
+    plain = "\n".join(ArmsCombatMode(cfg).hud(player, knight))
+    assert "\033[" not in plain  # no colour codes when colour is off
+
+
+def test_hud_shows_both_fighters_attributes(cfg):
+    """Requested 2026-12-08: attributes drive decisions, so both sides show them."""
+    mode, player, beast = _fight(cfg, "longsword", enemy="beastman")
+    hud = mode.hud(player, beast)
+    attr_lines = [line for line in hud if "VIT" in line and "AGI" in line and "ARC" in line]
+    assert len(attr_lines) == 2
+    you, foe = attr_lines
+    assert f"AGI {player.arms.loadout.stats['agi']}" in you
+    assert f"AGI {cfg['arms']['enemies']['beastman']['attrs']['agi']}" in foe
+
+
+def test_every_arms_enemy_has_all_six_attributes(cfg):
+    for eid, enemy in cfg["arms"]["enemies"].items():
+        assert set(enemy["attrs"]) == {"vit", "end", "str", "agi", "int", "arc"}, eid
+    bad = copy.deepcopy(cfg)
+    bad["arms"]["enemies"]["hollow"]["attrs"] = {"agi": 8}
+    with pytest.raises(ConfigError, match="attrs"):
+        validate_config(bad)
+
+
 def test_hud_hides_empty_and_immune_bars(cfg):
     mode, player, ember = _fight(cfg, "longsword", enemy="ember_hollow")
     add_buildup(ember, "burn", 14, cfg, [])  # ember hollow is immune to burn

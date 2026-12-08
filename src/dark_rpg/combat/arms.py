@@ -44,6 +44,8 @@ CONTROL_MSG = {
     "freeze": "  ❄  {name} freezes — no heavy blows, and blunt or heavy hits shatter, for {turns} turns!",
     "frenzy": "  🌀 {name} is frenzied — it acts at random for {turns} turns!",
 }
+#: display order of the six attributes (fight screen, arena)
+ATTR_ORDER = ("vit", "end", "str", "agi", "int", "arc")
 #: family ids an infusion can never be applied to (a bow or staff has no edge to coat)
 NOT_INFUSABLE = ("ranged", "caster")
 THRESHOLD = {"light": 10, "heavy": 12, "art": 11, "spell": 11}  # d20 + accuracy must beat this
@@ -735,13 +737,18 @@ class ArmsCombatMode(CombatMode):
         rst = ANSI["reset"] if c else ""
         pst, est = _st(player), _st(enemy)
 
-        def tags(ent: Entity) -> str:  # active statuses, control ones with turns left
-            parts = [s.kind for s in ent.statuses]
-            parts += [f"{k} {n}t" for k, n in sorted(_st(ent).control.items()) if n > 0]
-            return f"  [{', '.join(parts)}]" if parts else ""
-
         bar_c = {"bleed": ANSI["red"], "burn": ANSI["yellow"], "poison": ANSI["green"],
-                 "freeze": ANSI["cyan"], "shock": ANSI["yellow"], "frenzy": ANSI["magenta"]} if c else {}
+                 "freeze": ANSI["cyan"], "shock": ANSI["yellow"], "frenzy": ANSI["magenta"],
+                 "regen": ANSI["green"]} if c else {}
+
+        def paint(kind: str, text: str) -> str:
+            col = bar_c.get(kind, "")
+            return f"{col}{text}{rst}" if col else text
+
+        def tags(ent: Entity) -> str:  # active statuses in their bar's colour; control ones with turns left
+            parts = [paint(s.kind, s.kind) for s in ent.statuses]
+            parts += [paint(k, f"{k} {n}t") for k, n in sorted(_st(ent).control.items()) if n > 0]
+            return f"  [{', '.join(parts)}]" if parts else ""
 
         def buildup_bars(ent: Entity, state: ArmsState) -> List[str]:
             # one bar per status being built up; an empty bar is hidden
@@ -750,9 +757,16 @@ class ArmsCombatMode(CombatMode):
                 for k, v in state.buildup.items() if v
             ]
 
+        def attr_line(attrs: Optional[Dict[str, int]]) -> List[str]:
+            # same order and width on both sides, so the two lines compare at a glance
+            if not attrs:
+                return []
+            return ["  " + " " * 7 + "  ".join(f"{k.upper()} {attrs[k]:>2}" for k in ATTR_ORDER if k in attrs)]
+
         lines = [
             f"\n  ── COMBAT ── {player.name} vs {enemy.name} ──",
             f"  {'You':<6} {bar(player.hp, player.max_hp, color=hp_c, reset=rst)}{tags(player)}",
+            *attr_line(pst.loadout.stats if pst.loadout else None),
             f"  {'':6} {bar(player.stamina, player.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
         ]
         if pst.max_mp and pst.loadout is not None and pst.loadout.spells:  # MP only matters to casters
@@ -762,6 +776,7 @@ class ArmsCombatMode(CombatMode):
         lines += buildup_bars(player, pst)
         lines += [
             f"  {'Foe':<6} {bar(enemy.hp, enemy.max_hp, color=hp_c, reset=rst)}  ATK {enemy.effective_atk}  DEF {enemy.effective_defense}{tags(enemy)}",
+            *attr_line((enemy.template or {}).get("attrs")),
             f"  {'':6} {bar(enemy.stamina, enemy.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
         ]
         lines += buildup_bars(enemy, est)
