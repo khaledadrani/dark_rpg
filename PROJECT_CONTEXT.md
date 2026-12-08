@@ -32,7 +32,8 @@ uv run ruff check src tests scripts      # E/F baseline
 uv run mypy                              # clean as of 2026-10-04
 uv run python scripts/simulate.py --runs 200 --policy smart --all-modes
 python run.py | dark-rpg [--combat-mode posture] [--list-modes] [--list-events]
-python scripts/arena.py                  # playtest the 'arms' mode: pick weapon, off-hand, enemy
+dark-rpg --prototype [--pick] [--enemy ID]   # playtest the 'arms' mode (preset loadout: config arms.preset)
+python scripts/arena.py                  # same, from a checkout without installing
 python scripts/matrix.py --runs 300 --check   # weapon x enemy matrix (docs/MATRIX_RESULTS.md)
 ```
 Every `python run.py` / `arena.py` run writes a run log (JSONL, replayable seed, crashes with traceback): [docs/LOGGING.md](docs/LOGGING.md).

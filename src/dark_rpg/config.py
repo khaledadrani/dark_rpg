@@ -82,6 +82,16 @@ def _validate_arms(arms: Any, errors: list[str]) -> None:
     families, spells = arms["families"], arms["spells"]
     if arms["default_weapon"] not in arms["weapons"]:
         errors.append("arms.default_weapon must name an entry in arms.weapons")
+    # optional: the arena's default loadout, so a playtest skips the picking
+    preset = arms.get("preset")
+    if preset is not None:
+        offhands = {**arms["shields"], **arms["talismans"]}
+        if not isinstance(preset, dict) or preset.get("weapon") not in arms["weapons"]:
+            errors.append("arms.preset.weapon must name an entry in arms.weapons")
+        elif preset.get("offhand") not in (None, *offhands):
+            errors.append("arms.preset.offhand must be null or name a shield or talisman")
+        elif preset.get("offhand") and arms["weapons"][preset["weapon"]].get("two_handed"):
+            errors.append("arms.preset: a two-handed weapon cannot have an offhand")
     for wid, w in arms["weapons"].items():
         if w.get("family") not in families:
             errors.append(f"arms.weapons[{wid!r}].family must be one of {sorted(families)}")

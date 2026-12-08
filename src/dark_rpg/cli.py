@@ -1,8 +1,9 @@
 """Command-line entry point.
 
     dark-rpg [--config PATH] [--save PATH]
-             [--combat-mode stamina|posture] [--seed N]
+             [--combat-mode stamina|posture|arms] [--seed N]
              [--list-modes] [--list-events]
+    dark-rpg --prototype [--pick] [--enemy ID] [--seed N] ...   (the arms arena)
 
 By default the save file lives in ``~/.config/dark_rpg/save.json`` so your run
 continues no matter which directory you launch the tool from.  The config is
@@ -49,10 +50,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=None, help="seed the RNG for reproducible runs")
     parser.add_argument("--list-modes", action="store_true", help="list registered combat modes and exit")
     parser.add_argument("--list-events", action="store_true", help="list registered room events and exit")
+    parser.add_argument(
+        "--prototype",
+        action="store_true",
+        help="play the 'arms' combat prototype (the arena) instead of the dungeon; "
+             "every other flag goes to the arena: --pick, --weapon, --offhand, --enemy, --potions, --seed, --config",
+    )
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if "--prototype" in raw:
+        # the arena has its own flags, so hand it everything else untouched
+        from dark_rpg.arena import main as arena_main
+        return arena_main([a for a in raw if a != "--prototype"])
+
     args = _build_parser().parse_args(argv)
 
     if args.list_modes:

@@ -25,12 +25,17 @@ from dark_rpg.runlog import open_run_log
 
 
 def pick(io: GameIO, title: str, options: Sequence[str], labels: Sequence[str]) -> str:
-    """Show a numbered list; accept the number or the id.  Re-asks on a bad answer."""
-    io.out(f"\n  {title}")
+    """Show a numbered list; accept the number or the id.  Re-asks on a bad
+    answer.  An empty answer (Enter, or closed stdin, which GameIO.ask turns
+    into "") picks option 1: re-asking on "" hung a piped run forever (found
+    live, 2026-12-08)."""
+    io.out(f"\n  {title}   (Enter = 1)")
     for i, label in enumerate(labels, 1):
         io.out(f"   {i:>2}. {label}")
     while True:
         answer = io.ask(Prompt("arena_pick", "  > ", {"title": title, "options": list(options)})).strip().lower()
+        if answer == "":
+            return options[0]
         if answer in options:
             return answer
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -39,19 +44,31 @@ def pick(io: GameIO, title: str, options: Sequence[str], labels: Sequence[str]) 
 
 
 def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Optional[str] = None,
-              offhand: Optional[str] = None, enemy: Optional[str] = None, potions: int = 3) -> List[str]:
-    """Fight until the player says stop.  Returns the result of each fight."""
+              offhand: Optional[str] = None, enemy: Optional[str] = None, potions: int = 3,
+              pick_loadout: bool = False) -> List[str]:
+    """Fight until the player says stop.  Returns the result of each fight.
+
+    The loadout comes from ``config.json -> arms.preset`` unless *pick_loadout*
+    is set or a weapon is given; only the enemy is then asked.  An *offhand*
+    of ``"none"`` means an empty off-hand, without asking."""
     cfg = {**cfg, "game": {**cfg["game"], "combat_mode": "arms"}}
     arms = cfg["arms"]
     game = Game(cfg, io=io, rng=rng, save_path=None)
     results: List[str] = []
 
+    preset = None if pick_loadout else arms.get("preset")
+    if preset and weapon is None:
+        weapon = preset["weapon"]
+        if offhand is None:
+            offhand = preset.get("offhand") or "none"
+        io.out("\n  Using the preset loadout (pass --pick to choose another).")
+
     while True:
         wid = weapon or pick(io, "Main hand", list(arms["weapons"]), [
             f"{w['name']:<17} {w['family']:<9} power {w['power']}" + ("  (two-handed)" if w.get("two_handed") else "")
             for w in arms["weapons"].values()])
-        oid = offhand
-        if oid is None and not build_weapon(cfg, wid)["two_handed"]:
+        oid = None if offhand == "none" else offhand
+        if offhand is None and not build_weapon(cfg, wid)["two_handed"]:
             pool = {**arms["shields"], **arms["talismans"]}
             oid = pick(io, "Off-hand", ["none", *pool], ["Nothing", *(p["name"] for p in pool.values())])
             oid = None if oid == "none" else oid
@@ -76,7 +93,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
     ap.add_argument("--weapon")
-    ap.add_argument("--offhand")
+    ap.add_argument("--offhand", help="a shield or talisman id, or 'none'")
+    ap.add_argument("--pick", action="store_true", help="choose the loadout instead of using arms.preset")
     ap.add_argument("--enemy")
     ap.add_argument("--potions", type=int, default=3)
     ap.add_argument("--seed", type=int, default=None)
@@ -99,7 +117,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                              config_sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest())
     try:
         results = run_arena(cfg, io, random.Random(seed), weapon=args.weapon, offhand=args.offhand,
-                            enemy=args.enemy, potions=args.potions)
+                            enemy=args.enemy, potions=args.potions, pick_loadout=args.pick)
         io.runlog.event("run_end", outcome="arena", results=results)
     except KeyboardInterrupt:
         io.runlog.event("interrupted")

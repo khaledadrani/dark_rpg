@@ -263,6 +263,7 @@
   "arms": {
     "_note": "Prototype content for the 'arms' combat mode (docs/CONTENT_DESIGN.md). Every number is a first guess: tune with scripts/matrix.py, never by hand.",
     "default_weapon": "longsword",
+    "preset": { "weapon": "longsword", "offhand": "heater" },
     "stamina": {
       "enemy_pool": 16, "default_pool": 16, "base_acc": 5, "regen_guard_idle": 4, "exhaustion_restore": 0.75,
       "cost_flee_fail": 4, "cost_attack": 2, "cost_heavy": 4, "cost_spell": 3, "cost_defend_block": 2

@@ -136,6 +136,23 @@ def test_status_resist_raises_the_threshold(cfg):
     assert not msgs  # 24 < 40: nothing yet
 
 
+def test_hud_shows_a_bleed_bar_with_the_real_threshold(cfg):
+    """Found live, 2026-12-08: the HUD showed x/20 for every enemy, but the
+    Shadow Knight's bar is 40 (bleed resist x2.0) and the Beastman's is 12."""
+    mode, player, knight = _fight(cfg, "longsword", enemy="shadow_knight")
+    add_buildup(knight, "bleed", 16, cfg, [])
+    hud = "\n".join(mode.hud(player, knight))
+    assert "16/40" in hud and "BLEED" in hud
+    assert "/20" not in hud
+
+
+def test_hud_hides_empty_and_immune_bars(cfg):
+    mode, player, ember = _fight(cfg, "longsword", enemy="ember_hollow")
+    add_buildup(ember, "burn", 14, cfg, [])  # ember hollow is immune to burn
+    hud = "\n".join(mode.hud(player, ember))
+    assert "BURN" not in hud and "BLEED" not in hud
+
+
 def test_immune_enemy_never_burns(cfg):
     ember = _enemy(cfg, "ember_hollow")
     msgs: list[str] = []
@@ -224,9 +241,51 @@ def test_plain_dungeon_player_can_fight_in_arms_mode(cfg):
 
 def test_arena_runs_a_scripted_fight_through_gameio(cfg):
     io = FakeIO(answers=["longsword", "none", "hollow"], defaults={"combat_action": "1", "arena_again": "n"}, cfg=cfg)
-    results = run_arena(cfg, io, random.Random(2))
+    results = run_arena(cfg, io, random.Random(2), pick_loadout=True)
     assert results and results[0] in ("win", "dead")
     assert any("You carry: Long sword" in line for line in io.print_log)
+    assert not any("Heater" in line for line in io.print_log if "You carry" in line)  # picked: no shield
+
+
+def test_arena_uses_the_preset_and_only_asks_the_enemy(cfg):
+    # answer by prompt kind: a plain answer queue would also feed the "Press Enter" pauses
+    queue = {"arena_pick": ["hollow", "beastman"], "arena_again": ["y", "n"]}
+    io = FakeIO(defaults={"combat_action": "1"}, cfg=cfg,
+                respond=lambda p: queue[p.kind].pop(0) if p.kind in queue else None)
+    results = run_arena(cfg, io, random.Random(2))
+    assert len(results) == 2  # two fights, same loadout, no weapon question
+    titles = [p.state["title"] for p in io.prompt_log if p.kind == "arena_pick"]
+    assert titles == ["Enemy", "Enemy"]
+    carried = [line for line in io.print_log if "You carry" in line]
+    assert all("Long sword + Heater shield" in line for line in carried)
+
+
+def test_pick_treats_an_empty_answer_as_the_first_option():
+    """Found live, 2026-12-08: with closed stdin the enemy menu got "" forever
+    and re-asked forever (the run hung).  Enter now means option 1."""
+    from dark_rpg.arena import pick
+    io = FakeIO(answers=[""])
+    assert pick(io, "Enemy", ["hollow", "beastman"], ["Hollow", "Beastman"]) == "hollow"
+    io = FakeIO(answers=["zzz", "2"])  # a wrong answer still re-asks
+    assert pick(io, "Enemy", ["hollow", "beastman"], ["Hollow", "Beastman"]) == "beastman"
+
+
+def test_preset_is_validated(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["arms"]["preset"] = {"weapon": "greatsword", "offhand": "heater"}
+    with pytest.raises(ConfigError, match="two-handed"):
+        validate_config(bad)
+    bad["arms"]["preset"] = {"weapon": "nope"}
+    with pytest.raises(ConfigError, match="preset.weapon"):
+        validate_config(bad)
+
+
+def test_cli_prototype_flag_runs_the_arena(monkeypatch):
+    from dark_rpg import arena, cli
+    seen = {}
+    monkeypatch.setattr(arena, "main", lambda argv: seen.setdefault("argv", argv) and 0)
+    cli.main(["--prototype", "--enemy", "hollow", "--seed", "3"])
+    assert seen["argv"] == ["--enemy", "hollow", "--seed", "3"]
 
 
 # ── the matrix's headline claims (loose: direction, not exact numbers) ──

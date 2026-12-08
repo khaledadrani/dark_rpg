@@ -187,13 +187,26 @@ def type_mult(target: Entity, dtype: str) -> float:
     return 1.0
 
 
+#: a status_resist at or above this means immune: no bar is filled or shown
+IMMUNE = 99
+
+
+def buildup_threshold(target: Entity, kind: str, cfg: Dict[str, Any]) -> float:
+    """Size of *target*'s bar for *kind*: the base threshold times its resist.
+    One function for the rule and the HUD, so the two can never disagree
+    (they did: the HUD showed x/20 for every enemy, found live 2026-12-08)."""
+    resist = (target.template or {}).get("status_resist", {}).get(kind, 1.0)
+    return float(cfg["arms"]["buildup"]["threshold"] * resist)
+
+
 def add_buildup(target: Entity, kind: str, amount: float, cfg: Dict[str, Any], msgs: List[str]) -> None:
     """Add status buildup; at the threshold the status triggers and resets."""
     bu = cfg["arms"]["buildup"]
     state = _st(target)
-    resist = (target.template or {}).get("status_resist", {}).get(kind, 1.0)
+    if (target.template or {}).get("status_resist", {}).get(kind, 1.0) >= IMMUNE:
+        return
     state.buildup[kind] = state.buildup.get(kind, 0) + amount
-    if state.buildup[kind] < bu["threshold"] * resist:
+    if state.buildup[kind] < buildup_threshold(target, kind, cfg):
         return
     state.buildup[kind] = 0
     if kind == "bleed":
@@ -589,24 +602,34 @@ class ArmsCombatMode(CombatMode):
         rst = ANSI["reset"] if c else ""
         pst, est = _st(player), _st(enemy)
 
-        def tags(ent: Entity, state: ArmsState) -> str:
+        def tags(ent: Entity) -> str:  # active statuses (burning, poisoned)
             parts = [s.kind for s in ent.statuses]
-            parts += [f"{k} {int(v)}/{int(self.arms['buildup']['threshold'])}" for k, v in state.buildup.items() if v]
             return f"  [{', '.join(parts)}]" if parts else ""
+
+        bar_c = {"bleed": ANSI["red"], "burn": ANSI["yellow"], "poison": ANSI["green"]} if c else {}
+
+        def buildup_bars(ent: Entity, state: ArmsState) -> List[str]:
+            # one bar per status being built up; an empty bar is hidden
+            return [
+                f"  {'':6} {bar(int(v), int(buildup_threshold(ent, k, self.cfg)), width=10, fill='▒', empty='░', color=bar_c.get(k, ''), reset=rst)}  {k.upper()}"
+                for k, v in state.buildup.items() if v
+            ]
 
         lines = [
             f"\n  ── COMBAT ── {player.name} vs {enemy.name} ──",
-            f"  {'You':<6} {bar(player.hp, player.max_hp, color=hp_c, reset=rst)}{tags(player, pst)}",
+            f"  {'You':<6} {bar(player.hp, player.max_hp, color=hp_c, reset=rst)}{tags(player)}",
             f"  {'':6} {bar(player.stamina, player.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
         ]
         if pst.max_mp and pst.loadout is not None and pst.loadout.spells:  # MP only matters to casters
             lines.append(f"  {'':6} {bar(pst.mp, pst.max_mp, width=10, fill='▒', empty='░', color=mp_c, reset=rst)}  MP")
         if pst.ward_cap:
             lines.append(f"  {'':6} {bar(pst.ward, pst.ward_cap, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  WARD")
+        lines += buildup_bars(player, pst)
         lines += [
-            f"  {'Foe':<6} {bar(enemy.hp, enemy.max_hp, color=hp_c, reset=rst)}  ATK {enemy.effective_atk}  DEF {enemy.effective_defense}{tags(enemy, est)}",
+            f"  {'Foe':<6} {bar(enemy.hp, enemy.max_hp, color=hp_c, reset=rst)}  ATK {enemy.effective_atk}  DEF {enemy.effective_defense}{tags(enemy)}",
             f"  {'':6} {bar(enemy.stamina, enemy.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
         ]
+        lines += buildup_bars(enemy, est)
         return lines
 
 
