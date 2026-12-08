@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from dark_rpg.combat import register_combat_mode
 from dark_rpg.combat.base import CombatMode, CombatModeError
+from dark_rpg.combat.charts import Fighters, condition_chart, constrain, sync_condition, turn_chart
+from dark_rpg.fsm import Chart
 from dark_rpg.entities import Entity, Player, apply_post_hit, crit_amplify
 from dark_rpg.status import apply_status, tick_statuses
 from dark_rpg.ui import ANSI, bar
@@ -85,9 +87,31 @@ class ArmsState:
     control: Dict[str, int] = field(default_factory=dict)
     #: control statuses applied during the current turn: they start next turn
     fresh: set = field(default_factory=set)
+    #: the fighter's condition (stance / mind / body), see combat/charts.py
+    cond: Chart = field(default_factory=condition_chart)
     opener: bool = False
     phase: int = -1
     note: str = ""
+
+
+@dataclass
+class _Turn:
+    """Everything one turn's phases share (built in resolve, read by each phase)."""
+
+    player: Player
+    enemy: Entity
+    p_action: str
+    e_action: str
+    rng: random.Random
+    lo: Loadout
+    msgs: List[str] = field(default_factory=list)
+    p_rec: bool = False          # player started the turn exhausted (recovers at the end)
+    e_rec: bool = False
+    p_active: set = field(default_factory=set)   # control statuses active this turn
+    e_active: set = field(default_factory=set)
+    hp_start: int = 0
+    p_def: int = 0
+    hit_taken: bool = False
 
 
 def _st(entity: Entity) -> ArmsState:
@@ -296,13 +320,18 @@ class ArmsCombatMode(CombatMode):
         self._skills: Dict[str, Dict[str, Any]] = {}
         self._lo: Optional[Loadout] = default_loadout(cfg)
         self._prepare_menu(self._lo)  # a usable menu before the first fight
+        #: when things may happen in a fight (combat/charts.py); strict: out of order raises
+        self.turn = turn_chart()
 
     # ── setup ───────────────────────────────────────────────────────────
     def max_stamina(self) -> int:
         return int(self.SC["enemy_pool"])
 
     def start_combat(self, combatant: Entity) -> None:
+        self.turn.send("start")
         state = _st(combatant)
+        # per-fight conditions start clean (a dungeon player is reused across fights)
+        state.control, state.fresh, state.cond = {}, set(), condition_chart()
         built_for_arms = state.loadout is not None  # made by make_player, with stats
         if state.loadout is None:
             state.loadout = default_loadout(self.cfg)  # a plain dungeon player
@@ -379,29 +408,40 @@ class ArmsCombatMode(CombatMode):
     def action_for_key(self, key: str) -> str:
         return self._keys.get(key, self.idle_action())
 
+    def _condition(self, ent: Entity) -> Dict[str, str]:
+        """The fighter's condition chart, brought up to date with its data."""
+        state = _st(ent)
+        sync_condition(state.cond, ent, state.control)
+        return state.cond.state
+
     def forced_action(self, combatant: Entity) -> Optional[Tuple[str, str]]:
-        control = _st(combatant).control
-        if control.get("shock"):
+        """What the player's condition forces this turn (a query: no transition)."""
+        stance = self._condition(combatant)
+        if stance["stance"] == "STAGGERED":
             return ("weak_block", "  ⚡ The shock locks your muscles! You are staggered this turn.")
-        if control.get("frenzy"):
+        if stance["stance"] == "EXHAUSTED":
+            return ("weak_block", "  ⚠  You are exhausted! You can only weakly block this turn.")
+        if stance["mind"] == "FRENZIED":
             # resolved in resolve(), which owns the rng
             return ("frenzy", "  🌀 Frenzy takes you! Your body acts on its own...")
-        if combatant.exhausted:
-            return ("weak_block", "  ⚠  You are exhausted! You can only weakly block this turn.")
         return None
 
     def pick_enemy_action(self, enemy: Entity, weights: Dict[str, float], rng: random.Random) -> str:
+        """TELEGRAPH: the enemy picks its move, limited by its condition."""
+        self.turn.send("telegraph")
         weights = self._phase_ai(enemy) or weights
-        control = _st(enemy).control
-        if control.get("shock"):
+        cond = self._condition(enemy)
+        if cond["stance"] == "STAGGERED":
             return "weak_block"
-        if control.get("frenzy"):
+        if cond["mind"] == "FRENZIED":
             # any action it has, plus raw attacks, with equal odds: its plan is gone
-            action: str = rng.choice(sorted(set(weights) | {"attack", "heavy"}))
+            raw: str = rng.choice(sorted(set(weights) | {"attack", "heavy"}))
         else:
-            action = rng.choices(list(weights.keys()), list(weights.values()), k=1)[0]
-        if control.get("freeze") and action == "heavy":
-            action = "attack"
+            raw = rng.choices(list(weights.keys()), list(weights.values()), k=1)[0]
+        # the same rule as the player's (combat/charts.py); the roll above is always
+        # drawn so the dice sequence does not depend on the enemy's condition.
+        # Found 2026-12-08: an exhausted enemy used to telegraph its raw pick.
+        action, _ = constrain(cond, raw, frenzy_pick=lambda: raw, heavy_fallback="attack")
         return action
 
     def reveal_intent(self, enemy: Entity, action: str) -> Optional[str]:
@@ -410,6 +450,8 @@ class ArmsCombatMode(CombatMode):
         head = note + "\n" if note else ""
         if state.control.get("shock"):
             return head + f"  ⚡ {enemy.name} reels from the shock — it cannot act!"
+        if state.cond.state["stance"] == "EXHAUSTED":
+            return head + f"  {enemy.name} is out of stamina, catching its breath — it can only weakly block."
         if state.control.get("frenzy"):
             head += f"  🌀 {enemy.name} is frenzied!\n"
         return head + f"  {enemy.name} prepares to {action.upper()}!"
@@ -440,6 +482,7 @@ class ArmsCombatMode(CombatMode):
         return 1.0
 
     def flee_fail(self, combatant: Entity) -> List[str]:
+        self.turn.send("flee_failed")
         cost = self.SC["cost_flee_fail"]
         combatant.spend_sta(cost)
         if combatant.stamina == 0:
@@ -489,40 +532,57 @@ class ArmsCombatMode(CombatMode):
         e_action: str,
         rng: random.Random,
     ) -> List[str]:
-        SC = self.SC
-        player = cast(Player, player)  # combo is player-only state
-        lo = self._lo or default_loadout(self.cfg)
+        """CHOOSE -> RESOLVE: run one turn through the turn chart's phases.
+
+        TICK (statuses) -> check: someone down ends the fight here
+        PLAYER (conditions decide the real actions, then yours happens)
+        ENEMY  (its action happens)
+        END_TURN (recharge, recovery, countdowns) -> check: next turn or the end
+        """
+        ctx = Fighters(player, enemy)
+        self.turn.send("choose")
+        t = _Turn(cast(Player, player), enemy, p_action, e_action, rng, self._lo or default_loadout(self.cfg))
+        self._phase_tick(t)
+        self.turn.send("check", ctx)
+        if not self.turn.is_in("FIGHT.RESOLVE"):  # someone fell to a status tick
+            return t.msgs
+        self._phase_player(t)
+        self.turn.send("acted")
+        self._phase_enemy(t)
+        self.turn.send("acted")
+        self._phase_end(t)
+        self.turn.send("check", ctx)
+        return t.msgs
+
+    # ── turn phases (called only from resolve, in turn-chart order) ─────
+    def _phase_tick(self, t: _Turn) -> None:
+        t.msgs.extend(tick_statuses(t.player, self.cfg, t.rng))
+        t.msgs.extend(tick_statuses(t.enemy, self.cfg, t.rng))
+
+    def _phase_player(self, t: _Turn) -> None:
+        player, enemy, lo, rng, msgs = t.player, t.enemy, t.lo, t.rng, t.msgs
         pst, est = _st(player), _st(enemy)
-        msgs: List[str] = []
-        msgs.extend(tick_statuses(player, self.cfg, rng))
-        msgs.extend(tick_statuses(enemy, self.cfg, rng))
-        if player.hp <= 0 or enemy.hp <= 0:
-            return msgs
         pst.fresh.clear()
         est.fresh.clear()
-        p_active = {k for k, v in pst.control.items() if v > 0}
-        e_active = {k for k, v in est.control.items() if v > 0}
+        t.p_active = {k for k, v in pst.control.items() if v > 0}
+        t.e_active = {k for k, v in est.control.items() if v > 0}
+        t.p_rec, t.e_rec = player.exhausted, enemy.exhausted
 
-        p_rec, e_rec = player.exhausted, enemy.exhausted
-        if p_rec:
-            p_action = "weak_block"
-        if e_rec:
-            e_action = "weak_block"
-        # control statuses win over whatever the caller passed in
-        if "shock" in p_active:
-            p_action = "weak_block"
-        elif "frenzy" in p_active or p_action == "frenzy":
-            p_action = self._frenzy_action(rng)
-            msgs.append(f"  Your body acts on its own: {self._skills.get(p_action, {}).get('name', p_action)}!")
-        if "freeze" in p_active and p_action == "heavy" and "light" in self._skills:
-            p_action = "light"
+        # conditions decide the real actions (combat/charts.py CAPABILITY), whatever was passed in
+        wanted = t.p_action
+        t.p_action, why = constrain(self._condition(player), wanted, frenzy_pick=lambda: self._frenzy_action(rng),
+                                    heavy_fallback="light" if "light" in self._skills else None)
+        if why is None and wanted == "frenzy":  # the forced marker without a live frenzy: still frenzied
+            t.p_action, why = self._frenzy_action(rng), "frenzied"
+        if why == "frenzied":
+            msgs.append(f"  Your body acts on its own: {self._skills.get(t.p_action, {}).get('name', t.p_action)}!")
+        elif why == "frozen":
             msgs.append("  You are too frozen for a heavy blow — a light strike is all you manage.")
-        if "shock" in e_active:
-            e_action = "weak_block"
-        if "freeze" in e_active and e_action == "heavy":
-            e_action = "attack"
-        hp_start = player.hp
-        p_def = player.effective_defense
+        e_wanted = t.e_action
+        t.e_action, _ = constrain(self._condition(enemy), e_wanted, frenzy_pick=lambda: e_wanted,
+                                  heavy_fallback="attack")
+        t.hp_start = player.hp
+        t.p_def = player.effective_defense
 
         # pike: one free light strike at the very start of the fight
         if pst.opener and "light" in self._skills:
@@ -530,17 +590,16 @@ class ArmsCombatMode(CombatMode):
             msgs.append("  Your reach gives you the first strike!")
             self._strike(player, enemy, lo, self._skills["light"], "opener", rng, msgs, free=True)
 
-        # ── player action ──
+        p_action = t.p_action
         skill = self._skills.get(p_action)
-        landed = False
         if skill and skill["kind"] == "strike":
-            landed = self._strike(player, enemy, lo, skill, e_action, rng, msgs)
+            landed = self._strike(player, enemy, lo, skill, t.e_action, rng, msgs)
             if landed and lo.weapon.get("trait") in ("first_strike", "opener"):
-                if e_action == "heavy":
-                    e_action = "attack"  # cut short: a heavy blow becomes a weak swing
+                if t.e_action == "heavy":
+                    t.e_action = "attack"  # cut short: a heavy blow becomes a weak swing
                     msgs.append(f"  Your longer reach cuts {enemy.name} off — its heavy blow becomes a weak swing!")
             if enemy.hp <= 0 and lo.weapon.get("trait") in ("first_strike", "opener"):
-                e_action = "dead"
+                t.e_action = "dead"
         elif skill and skill["kind"] in ("heal", "regen"):
             msgs.extend(self._heal(player, lo, skill))
         elif p_action == "guard":
@@ -557,41 +616,45 @@ class ArmsCombatMode(CombatMode):
         else:  # unknown key: hesitate
             player.combo = 0
 
-        # ── enemy action ──
-        hit_taken = False
+    def _phase_enemy(self, t: _Turn) -> None:
+        enemy, e_action, msgs = t.enemy, t.e_action, t.msgs
         if e_action in ENEMY_THRESHOLD:
-            cost = SC[ENEMY_COST_KEY[e_action]]
+            cost = self.SC[ENEMY_COST_KEY[e_action]]
             enemy.spend_sta(cost)
             if enemy.stamina == 0:
                 enemy.exhausted = True
             atk = enemy.effective_atk + self._atk_bonus(enemy)
-            if rng.randint(1, 20) + atk > ENEMY_THRESHOLD[e_action]:
-                hit_taken = self._enemy_hits(player, enemy, lo, atk, e_action, p_action, p_def, rng, msgs)
+            if t.rng.randint(1, 20) + atk > ENEMY_THRESHOLD[e_action]:
+                t.hit_taken = self._enemy_hits(t.player, enemy, t.lo, atk, e_action, t.p_action, t.p_def, t.rng, msgs)
             else:
                 msgs.append(f"  {enemy.name} misses!")
         elif e_action in ("defend", "weak_block"):
-            msgs.append(f"  {enemy.name} is staggered and cannot act." if "shock" in e_active
+            msgs.append(f"  {enemy.name} is staggered and cannot act." if "shock" in t.e_active
                         else f"  {enemy.name} braces for impact.")
 
+    def _phase_end(self, t: _Turn) -> None:
+        SC, player, enemy, msgs = self.SC, t.player, t.enemy, t.msgs
+        pst = _st(player)
         # guarding and not being hit: catch your breath
-        if p_action == "guard" and not hit_taken:
+        if t.p_action == "guard" and not t.hit_taken:
             player.regen_sta(SC["regen_guard_idle"])
             msgs.append("  You held your ground. Stamina recovers.")
         # ward: a clean turn (no HP lost) recharges it
-        if pst.ward_cap and player.hp >= hp_start and pst.ward < pst.ward_cap:
+        if pst.ward_cap and player.hp >= t.hp_start and pst.ward < pst.ward_cap:
             pst.ward = min(pst.ward_cap, pst.ward + pst.ward_regen)
-
-        if p_rec:
+        if t.p_rec:
             player.stamina = int(player.max_sta * SC["exhaustion_restore"])
             player.exhausted = False
             msgs.append(f"  You catch your breath. STA restored to {player.stamina}.")
-        if e_rec:
+        if t.e_rec:
             enemy.stamina = int(enemy.max_sta * SC["exhaustion_restore"])
             enemy.exhausted = False
             msgs.append(f"  {enemy.name} catches its breath. STA restored to {enemy.stamina}.")
-        self._end_turn_control(player, p_active, msgs)
-        self._end_turn_control(enemy, e_active, msgs)
-        return msgs
+        self._end_turn_control(player, t.p_active, msgs)
+        self._end_turn_control(enemy, t.e_active, msgs)
+        # conditions follow the end-of-turn changes, through declared rules only
+        self._condition(player)
+        self._condition(enemy)
 
     # ── player skills ───────────────────────────────────────────────────
     def _strike(self, player: Player, enemy: Entity, lo: Loadout, sk: Dict[str, Any], e_action: str,

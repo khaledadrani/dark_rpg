@@ -161,11 +161,58 @@ A vulnerable moment = a state where the fighter can't defend properly, so attack
 **Recommendation:**
 1. **Staggered = hits are certain** (owner's idea). Yes: no miss roll. Simpler than advantage, and stagger is earned.
 2. **Crit only on the first hit into a stagger ("the opening"), not every hit.** Shock lasts 2 turns. Certain hits plus a crit on every hit for 2 turns would end most fights. One opening crit rewards landing the stagger without deleting the enemy.
-3. **Crit multiplier per weapon family**, as you suggested. Placeholders, to tune by matrix: quick blades x2.0 (the classic dagger crit), blades x1.6, polearms x1.5, exotic x1.5, blunt x1.4, heavy x1.3 (already hits hard), ranged x1.2, spells x1.0 (no crit).
+3. **Crit multiplier per weapon family**, as you suggested. Placeholders, to tune by matrix: quick blades x2.0 (the classic dagger crit), blades x1.6, polearms x1.5, exotic x1.5, blunt x1.4, heavy x1.3 (already hits hard), ranged x1.2, **spells x2.0** (owner, 2026-12-08: spells crit too).
 4. **Split "exhausted" by cause.** Running out from your **own** spending = weak guard as today (your mistake, mild). Being **driven** to 0 by the enemy's blunt / heavy stagger damage = **staggered** (the enemy earned it): certain hits plus the opening crit, 1 turn. Today both are the same "exhausted".
 5. **Frozen stays as is** (shatter is already its own vulnerability).
 
-So "vulnerable" for now = staggered (from shock, or from being driven out of stamina).
+So "vulnerable" for now = staggered (from shock, or from being driven out of stamina). Owner agreed with items 1-3 on 2026-12-08.
+
+## 4g. Standard stamina damage and "guard broken" (owner, 2026-12-08)
+
+**Today it is one-sided:** your weapons drain enemy stamina (heavy-family and blunt hits, buckler counter), but enemy attacks only drain yours when you guard. The owner wants one rule for both sides, and a second vulnerable state, **guard broken**, beside stagger.
+
+**Rule: every attack has a stamina damage value, separate from HP damage, for both sides.** Placeholders:
+
+| Attack | Stamina damage |
+|---|---|
+| Light | 1 |
+| Heavy | 4 |
+| Bash | 6, x1.5 against a guard |
+| Art | its own value (Shield Breaker 6) |
+| Spell | 1 |
+| Modifiers | blunt +2, heavy family +2, quick blades -1 (never below 0) |
+
+**Guarding** turns HP damage into stamina damage: the shield blocks part of the HP damage, and you pay `stamina damage x guard factor` in stamina. Guard factor: no shield 1.5, buckler 1.25, heater 1.0, tower 0.6.
+
+**What happens at 0 stamina depends on why** (replaces 4f item 4):
+
+| You hit 0 because... | State | Effect |
+|---|---|---|
+| your own actions spent it | **Exhausted** (today's rule) | forced weak guard 1 turn, then stamina back to 75% |
+| stamina damage while you **guard** | **Guard broken** (new) | you can't guard; attacks on you are certain hits (no crit) |
+| stamina damage while you **attack** | **Staggered** (4f) | can't act 1 turn; certain hits, opening crit |
+
+**Escaping guard broken** (owner's rule): **evade**, if you have enough stamina (evade costs more than guard: 4 vs 2), or a **successful parry** (cheap, 1, but an Agility contest, 4b). Parry is the cheap risky way out; evade the costly reliable one.
+
+**Open points (my recommendation in bold):**
+1. **Deadlock:** guard breaks at 0 stamina, so you could never afford evade, and you can't guard to regain. **Recover 3 stamina per turn while guard broken**: turn 1 you can try a parry, turn 2 you can evade.
+2. **Time-out:** **guard broken ends by itself after 3 turns**, so a bad Agility matchup is not a death sentence.
+3. **Symmetric:** **yes, enemies can be guard broken too** (your bash on a turtling Knight). They then need evade / parry in their action weights.
+4. Bash and evade are new actions, so this lands with D-D1.
+
+## 4h. Combat statecharts (built 2026-12-08)
+
+Combat in `arms` is now governed by two statecharts. New combat rules (evade, parry, bash, guard broken, feints) are designed as changes to these charts first.
+
+- **Engine:** `src/dark_rpg/fsm.py`, stdlib only. Statechart semantics (Harel; the model behind SCXML and XState): named events, guards with a plain-words label, hierarchy (a rule on `FIGHT` applies to every state inside it; the most specific rule wins), parallel regions, strict regions that raise on an undeclared event.
+- **Rules:** `src/dark_rpg/combat/charts.py`.
+  - **Turn chart** (one per fight, strict): `TELEGRAPH -> CHOOSE -> RESOLVE.TICK -> RESOLVE.PLAYER -> RESOLVE.ENEMY -> END_TURN`, then the next turn, `VICTORY` or `DEATH`. Calling the mode out of order (acting before the fight starts, after it ends) raises.
+  - **Condition chart** (one per fighter): parallel regions `stance` (ready / exhausted / staggered), `mind` (clear / frenzied), `body` (normal / frozen). The fighter's data drives it, but only through declared rules: an undeclared move raises.
+  - **Capability** (`constrain`): the one rule both sides use to turn a condition into the action really taken. Priority: staggered, then exhausted, then frenzied; frozen then removes heavy attacks.
+- **Proof of no behaviour change:** the full weapon x enemy matrix (200 duels per cell) was identical before and after the refactor. `stamina` and `posture` unchanged (35.5% / 77.0%).
+- **One fix found while building it:** an exhausted enemy telegraphed an attack it could not make. It now telegraphs "catching its breath". Matrix delta: Beastman +2 to +6 points for most weapons (the policy stops guarding against fake heavies), Shadow Knight within a few points either way.
+- **Changed on purpose:** exhausted now beats frenzied for both sides (a body out of stamina cannot act, whatever the mind wants). Nothing builds frenzy on the player yet, so no result moved.
+- **Preview:** `python scripts/fsm_preview.py` writes `docs/state_machine.html`: both charts drawn from the code, all rules and guards, what each condition allows, the planned states (dashed), and a step-by-step replay of a real seeded duel (`#step=N` opens a given step).
 
 ## 4e. A state machine (asked 2026-12-08)
 

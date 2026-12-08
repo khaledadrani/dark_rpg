@@ -35,6 +35,7 @@ python run.py | dark-rpg [--combat-mode posture] [--list-modes] [--list-events]
 dark-rpg --prototype [--pick] [--enemy ID]   # playtest the 'arms' mode (preset loadout: config arms.preset)
 python scripts/arena.py                  # same, from a checkout without installing
 python scripts/matrix.py --runs 300 --check   # weapon x enemy matrix (docs/MATRIX_RESULTS.md)
+python scripts/fsm_preview.py            # combat statecharts + a replayed duel -> docs/state_machine.html
 ```
 Every `python run.py` / `arena.py` run writes a run log (JSONL, replayable seed, crashes with traceback): [docs/LOGGING.md](docs/LOGGING.md).
 CI (`.github/workflows/ci.yml`): lint job (ruff + mypy) and test job (pytest, 50-run simulation smoke, wheel build + config.json-in-wheel check).
