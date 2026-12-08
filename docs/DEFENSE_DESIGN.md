@@ -227,6 +227,135 @@ Two levels, very different cost:
 
 Stdlib only: a `State` with `enter()` and `next()`, a dict of allowed transitions, tests that assert the transitions. No framework. AGENTS.md also says a multi-phase combat turn must be an interface change made on purpose; doing it inside `arms` first keeps `stamina` and `posture` untouched.
 
+## 4i. Priority, interruption, equipment for everyone, effects as data (owner's ideas, 2026-12-08; opinion, nothing built)
+
+### Priority: who acts first
+**What it is for:** today you always act first and the enemy second, whatever the fighters are. Priority makes speed decide.
+
+```
+initiative = Agility - equip load penalty
+equip load  = weight of weapon + off-hand (+ armor later), against a load limit from Strength
+```
+Example (placeholder numbers): you, Agility 15, dagger (weight 1) = initiative 14. Shadow Knight, Agility 11, greatsword (weight 9) = 11 - 4 = 7. You act first.
+
+- **Tie:** both act at the same time, as today (keeps current results as the baseline).
+- It replaces the spear's special "first strike" trait with a general rule: a spear is just light.
+- **Opinion: good.** It ties weapon choice to stats and gives the telegraph a new decision: "I'm faster, so I can hit before his heavy lands" or "he's faster, so I guard".
+- **Risk:** fast builds snowball if speed also wins every interruption. The poise rule below is the counterweight: fast weapons break poise badly.
+
+### Interruption: poise, per turn
+**What it is for:** a hard enough hit cancels the target's attack this turn, if the target has not acted yet.
+
+- **Poise** = how much hit a fighter takes before flinching. From Strength (+ armor later; heavy weapons may add some while swinging).
+- Every offensive action has a **poise damage** value (the same family as the "stamina damage" in 4g).
+- **Recommendation: no extra meter.** Poise resets every turn: an attack interrupts if this turn's poise damage reaches the target's poise. Example: Knight poise 6. Dagger light 1 poise damage: no. Mace heavy 7: the Knight's attack is cancelled.
+- **Only offensive actions are cancelled** (attack, heavy, art, spell, bash). Guard, parry and evade go on, as you said.
+- **Only the slower fighter can be interrupted:** the faster one already acted. So priority and poise work as a pair: fast-and-light acts first but rarely interrupts; slow-and-heavy acts second but interrupts when it lands, and with a reveal you can see it coming.
+- **Clear split of the three meters:** poise = this turn (interrupt); stamina damage = across turns (guard broken / staggered, 4g); HP = the fight.
+- **Statechart change:** `RESOLVE.PLAYER` / `RESOLVE.ENEMY` become `RESOLVE.FIRST` / `RESOLVE.SECOND`, ordered by initiative, with a guarded rule `FIRST --interrupted--> END_TURN` that skips the second fighter's offensive action.
+
+### Equipment for everyone (the abstraction)
+**What it is for:** one rule set for both sides. Today enemies are ATK / DEF numbers; you are weapons, attributes and skills.
+
+- Every fighter = attributes + loadout. Every item has a **weight**.
+- Defaults: the player's empty hand is **Fist**; the Beastman wields **Claw**, the Hollow a **Broken sword**, the Knight a sword and shield.
+- Enemy attacks then come from their weapon's skills (light / heavy / art), exactly like yours. ATK / DEF go away.
+- **Opinion: yes, and do it first.** Priority, poise and the effects below all need it, and it is the same move as the shared condition chart: same rules, two fighters.
+- **Cost:** the largest change here. Every enemy gets a loadout, and the matrix must be re-balanced (results will change; that is expected, not a regression).
+
+### Effects and resistances as data
+**What it is for:** one way to describe "what happens, when, to what, how much", instead of special code per status.
+
+**Effect** (what happens):
+```json
+{ "id": "bleed_burst", "hook": "on_status_trigger:bleed", "target": "target.hp",
+  "percent": { "of": "target.max_hp", "value": 0.12 }, "flat": 0, "tag": "bleed" }
+```
+**Resistance** (a modifier on effects with a given tag; nobody has one by default):
+```json
+{ "applies_to": "bleed", "percent": 0.5, "flat": 2 }
+```
+**Order (fixed, so it is predictable): percent first, then flat, never below 0.**
+Example: bleed burst on 100 max HP = 12. With the resistance above: 12 x (1 - 0.5) = 6, minus 2 = **4**.
+
+- **Hooks are statechart moments:** `turn_start` (= entering `RESOLVE.TICK`), `on_hit`, `on_status_trigger:<status>`, `on_enter:<condition>` (e.g. entering `STAGGERED`), `turn_end`. In statechart terms these are entry/exit actions, the piece the engine left out "until needed": this would be the need.
+- **Targets are a fixed list of paths** (`target.hp`, `target.max_hp`, `target.stamina`, `target.poise`, `self.hp` ...), checked when the config loads, so a typo fails at start, not mid-fight.
+- **Opinion: yes to the schema, no to a general query language for now.** A language with expressions and conditions is a second program to debug, and config mistakes become runtime puzzles. A whitelist of paths, hooks and tags covers every effect we have (bleed, burn, poison, regen, shatter x1.5, weak / resist x1.5 / x0.5, ward) and can grow one word at a time.
+- **Architecture:** `Effect` and `Modifier` dataclasses, one `apply(effect, ctx)` pipeline (base amount -> attacker bonuses -> target resistances -> clamp), and a registry of hooks the turn phases call. Existing statuses migrate into it with the matrix as the no-change proof, like the statechart refactor.
+
+### Suggested order
+1. Weight on every item, loadouts for enemies (Fist, Claw ...). Rebalance.
+2. Initiative order (`RESOLVE.FIRST` / `SECOND`).
+3. Poise and interruption.
+4. Effect / resistance schema; migrate bleed, burn, poison, regen, shatter, type multipliers.
+5. Then evade / parry / bash / guard broken on top (4g), each as chart rules + effects.
+
+### Open questions
+- Q1: tie in initiative: both at once (recommended), or the defender first?
+- Q2: poise per turn without a meter (recommended), or a poise bar that refills?
+- Q3: resistance order: percent then flat (recommended), or flat then percent?
+- Q4: armor: add an armor slot now (poise and load both come from it), or Strength-only poise first?
+
+## 4j. Range, evade's distance, guard counter, guard quality (owner's ideas, 2026-12-08; opinion, nothing built)
+
+### Today
+- **No range at all.** Every fight is two fighters toe to toe. The only stand-in is the bow / crossbow **ward** (a physical shield that recharges on clean turns, 6.5 in CONTENT_DESIGN.md).
+- **Shields** exist as off-hand items (buckler parry, heater brace, tower bulwark) and a passive block while attacking.
+
+### Range: two bands, as a parallel region of the fight
+**What it is for:** reach should matter (a spear hits a dagger first), but only at the right distance (a dagger inside a spear's reach wins).
+
+Recommendation: **one shared distance state with two bands, `APART` and `CLOSE`**, as a new parallel region of the turn chart. Two bands stay readable in text; a grid of distances does not.
+
+| Band | Who acts first | Typical way in | Typical way out |
+|---|---|---|---|
+| `APART` (fight starts here) | **longer reach first** (pike > spear, halberd, whip > swords > dagger, fist) | an attack with a short weapon steps in -> `CLOSE` | |
+| `CLOSE` | **initiative** (Agility - equip load); long weapons -1 or -2 | | an evade -> `APART` |
+
+- Each weapon gets a **reach** (placeholders: fist / claw / dagger 1, swords 2, axes / maces 2, whip / spear / halberd 3, pike 4, bows: ranged).
+- **Bows** want to stay `APART` (full priority there, weak `CLOSE`). The ward could later be replaced by this.
+- **Your evade idea fits exactly:** evade = full dodge this turn **and** the fight moves `APART`, so next turn reach decides. If you then attack with a short weapon you step back in and lose the distance (your "bonus disabled by an offensive action"); a long weapon can attack from `APART` and keep it.
+
+### Guard quality: an outcome per hit, not a state
+**Modelling rule I recommend for the whole system: states for things that last across turns, outcomes for things decided inside one hit.** Guard quality is decided at the moment a hit lands, so it is an outcome; only what it causes for later turns becomes a state.
+
+| Outcome | When (checked in this order) | Effect |
+|---|---|---|
+| **Deflect** | you chose **parry**, won the Agility contest (4b), and the hit is a light attack (or a **perfect** parry against a bash) | no damage; attacker loses stamina; you get **COUNTER_READY** |
+| **Broken** | you guarded and the hit's stamina damage takes you to 0 | big stamina loss; you enter **GUARD_BROKEN** (4g) |
+| **Weak** | you guarded but: you are exhausted; or your stamina is below the hit's stamina damage; or no shield against a heavy / bash; or you guarded against a shown move that was a feint (4d) | half damage, no counter |
+| **Stable** | you guarded with a shield (or a weapon guard against a light) and had the stamina for it | shield block %, pay stamina; you get **COUNTER_READY** |
+
+So "weak guard" has 4 causes, not 1: exhaustion, not enough stamina for this hit, the wrong tool (no shield vs heavy), and being fooled by a feint.
+
+### Guard counter (Elden Ring's idea)
+- **COUNTER_READY** = a new state (a new region `opening` in the condition chart: `NONE` / `COUNTER_READY` / later others), lasting **1 turn**, entered by a stable guard or a deflect.
+- While in it, the menu shows **Guard counter**: it **acts first regardless of speed or range** (your "priority without being faster"), deals high poise damage (so it usually interrupts, 4i), costs stamina. Not used: the opening is gone.
+- That makes guarding a way to **win back the initiative**, not only to survive: the payoff the earlier momentum idea was reaching for, in a one-turn form.
+
+### Who acts first: one ladder (first rule that decides wins)
+1. A **guard counter** (COUNTER_READY used this turn).
+2. **Range band:** at `APART`, longer reach first.
+3. **Initiative:** Agility - equip load (at `CLOSE`, long weapons penalised).
+4. **Tie:** both act at the same time.
+
+### Revision after owner feedback (2026-12-08)
+- **Guard counter is a choice, never automatic.** During COUNTER_READY the player may also feint, back away to recover stamina, or heal. The opening just expires if unused.
+- **Priority is only the order of the turn.** The fighter with higher priority resolves first: their damage and status changes land, then the other fighter acts (if still able; see interruption, 4i). Range does **not** decide priority; it decides whether an attack **reaches**. The ladder above is replaced by: guard counter, then priority, then a tie.
+- **Range as a number (owner's model), with weapon bands (my addition):**
+  - **Distance** starts at 0. An **evade** raises it to 2 (3 with high Agility). It drops by 1 each turn on its own.
+  - Each weapon has a **band** it works in. Placeholders: fist / claw / dagger 0, swords and axes 0-1, spear 1-2, halberd 1-2, pike 2-3, whip 1-2, bows 1-3.
+  - **Too far** (distance above the band): the attack becomes a step in; the distance drops to the weapon's top, and the hit lands next turn. **Too close** (below the band): the attack still lands, but weaker (a spear at 0 is clumsy, as you said).
+  - A **spear hit keeps the distance** (the target is held at the point). A **back away** action adds 1 and recovers stamina.
+  - On screen, a ruler shows it at a glance: `you ●──2──● foe   spear 1-2 ✓   dagger 0 ✗`.
+- New player actions on the list: **back away**, **feint** (the player can also lie), **guard counter** (only during COUNTER_READY).
+
+### Open questions (superseded by the revision above where they overlap)
+- Q5: two range bands `APART` / `CLOSE` (recommended), or no range and only a flat reach bonus to initiative (simpler, but a dagger could never beat a spear)?
+- Q6: does a fight start `APART` (recommended: long weapons get the opening) or `CLOSE`?
+- Q7: guard counter as its own menu action during COUNTER_READY (recommended), or automatic priority on whatever you do next turn?
+- Q8: weapon guard (no shield): counts as stable against light attacks only (recommended), or always weak?
+
 ## 5. Effort
 Medium, one slice. `resolve` in `combat/arms.py` is an if-chain today. The clean way is to turn it into the table in section 3 (data, one cell per pair), then add the three verbs, give enemies `bash` and feint data, update `duel_policy`, and rerun the matrix. Estimate: about the size of slice 2 (statuses + infusions).
 
@@ -241,6 +370,15 @@ Medium, one slice. `resolve` in `combat/arms.py` is an if-chain today. The clean
 | D-D8 | Momentum bar -3..+3 with "acts first" priority (4c) | ON HOLD (owner). |
 | D-D10 | Staggered: certain hits, opening crit with a per-family multiplier (4f) | Yes, as in 4f items 1-3. |
 | D-D11 | Split exhaustion: self-spent = weak guard; driven by enemy = staggered 1 turn (4f item 4) | Yes. |
+| D-D12 | Range model (4j revision) | **Decided 2026-12-08:** numeric distance (starts per enemy, evade raises it, drops 1 per turn) + a band per weapon (too far = step in, too close = weaker hit). |
+| D-D13 | Priority source (4i) | **Decided:** Agility - equip load. Every item gets a weight. |
+| D-D14 | Poise model (4i) | **Decided:** per-turn check, no bar. |
+| D-D15 | Armor | **Decided:** no armor slot yet. Poise from Strength; load from weapon + off-hand. Armor later. |
+| D-D16 | Priority tie | **Decided:** both act at once (today's behaviour). |
+| D-D17 | Resistance math (4i) | **Decided:** percent first, then flat, never below 0. |
+| D-D18 | Guard with a weapon, no shield (4j) | **Decided:** stable against light attacks only; weak against heavy and bash. |
+| D-D19 | Distance at fight start | **Decided:** set per enemy (e.g. an archer starts far, the Beastman leaps in at 0). |
+| D-D20 | Guard counter (4j revision) | **Decided:** a menu choice during COUNTER_READY, never automatic; back away, feint, heal stay available. |
 | D-D9 | Build order | 1) combat-turn state machine in `arms`, 2) contested rolls + momentum, 3) evade / parry / bash + feints, matrix after each. Game-flow state machine later, with M0. |
 | D-D5 | Buckler's parry guard | Becomes "parry, improved"; guard key goes back to plain guard. |
 | D-D6 | Layout | Sketch in section 4, your edits. |

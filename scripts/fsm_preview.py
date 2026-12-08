@@ -66,13 +66,14 @@ TURN_ROUTES: Dict[Tuple[str, str, str], List[Tuple[float, float]]] = {
     ("FIGHT", "check", "VICTORY"): [(425, 380)],
 }
 
-COND_LANES = [("stance", 172), ("mind", 82), ("body", 82)]
+COND_LANES = [("stance", 190), ("mind", 86), ("body", 86)]
 COND_BOXES: Dict[str, Dict[str, Box]] = {
+    # boxes start 26 below the lane top: room for the YOU / FOE chips above them.
     # planned states sit apart; their rules are listed in the "Designed, not built" table, not drawn
-    "stance": {"READY": (30, 22, 120, 44), "EXHAUSTED": (450, 22, 130, 44),
-               "STAGGERED": (240, 118, 130, 44), "GUARD_BROKEN": (470, 118, 190, 44)},
-    "mind": {"CLEAR": (30, 18, 120, 44), "FRENZIED": (420, 18, 130, 44)},
-    "body": {"NORMAL": (30, 18, 120, 44), "FROZEN": (420, 18, 130, 44)},
+    "stance": {"READY": (30, 26, 120, 44), "EXHAUSTED": (450, 26, 130, 44),
+               "STAGGERED": (240, 138, 130, 44), "GUARD_BROKEN": (470, 138, 190, 44)},
+    "mind": {"CLEAR": (30, 26, 120, 44), "FRENZIED": (420, 26, 130, 44)},
+    "body": {"NORMAL": (30, 26, 120, 44), "FROZEN": (420, 26, 130, 44)},
 }
 COND_W = 680
 
@@ -123,11 +124,20 @@ def _edge(points: List[Tuple[float, float]], label: str, cls: str, title: str,
             f'<text x="{mx:.1f}" y="{my + 4:.1f}">{_esc(label)}</text></g>')
 
 
-def _state(sid: str, b: Box, label: str, doc: str, planned: bool = False, terminal: bool = False) -> str:
+def _state(sid: str, b: Box, label: str, doc: str, planned: bool = False, terminal: bool = False,
+           markers: bool = False) -> str:
+    """A state box.  With *markers*, it also carries hidden YOU / FOE chips that the
+    replay shows when that fighter is in this state (one chart, two machines)."""
     cls = "state" + (" planned" if planned else "") + (" terminal" if terminal else "")
+    chips = ""
+    if markers:
+        chips = (f'<g class="chip you"><rect x="{b[0] + 4}" y="{b[1] - 9}" width="34" height="15" rx="7"/>'
+                 f'<text x="{b[0] + 21}" y="{b[1] + 2}">YOU</text></g>'
+                 f'<g class="chip foe"><rect x="{b[0] + b[2] - 38}" y="{b[1] - 9}" width="34" height="15" rx="7"/>'
+                 f'<text x="{b[0] + b[2] - 21}" y="{b[1] + 2}">FOE</text></g>')
     return (f'<g class="{cls}" id="{_esc(sid)}"><title>{_esc(doc)}</title>'
-            f'<rect x="{b[0]}" y="{b[1]}" width="{b[2]}" height="{b[3]}" rx="10"/>'
-            f'<text x="{b[0] + b[2] / 2}" y="{b[1] + b[3] / 2 + 5}">{_esc(label)}</text></g>')
+            f'<rect class="box" x="{b[0]}" y="{b[1]}" width="{b[2]}" height="{b[3]}" rx="10"/>'
+            f'<text class="name" x="{b[0] + b[2] / 2}" y="{b[1] + b[3] / 2 + 5}">{_esc(label)}</text>{chips}</g>')
 
 
 def _edges_between(boxes: Dict[str, Box], ts: Sequence[Transition], routes: Dict, prefix: str,
@@ -182,23 +192,25 @@ def turn_svg(region: Region) -> str:
     return "\n".join(parts)
 
 
-def condition_svg(who: str) -> str:
+def condition_svg() -> str:
+    """One condition chart for both fighters: each fighter runs its own copy of
+    the machine, shown as a YOU / FOE marker on the same drawing."""
     chart = condition_chart()
     height = sum(h for _, h in COND_LANES) + 4
-    parts = [f'<svg viewBox="0 0 {COND_W} {height}" class="chart cond" role="img" aria-label="{who} condition">', _DEFS]
+    parts = [f'<svg viewBox="0 0 {COND_W} {height}" class="chart cond" role="img" aria-label="condition chart">', _DEFS]
     y0 = 0
     for name, h in COND_LANES:
         region = chart[name]
         boxes = {s: (b[0], b[1] + y0, b[2], b[3]) for s, b in COND_BOXES[name].items()}
         parts.append(f'<g class="lane"><rect x="2" y="{y0 + 2}" width="{COND_W - 4}" height="{h - 4}" rx="10"/>'
                      f'<text x="{COND_W - 12}" y="{y0 + 18}" text-anchor="end">{name}</text></g>')
-        parts += _edges_between(boxes, region.transitions, {}, who)
+        parts += _edges_between(boxes, region.transitions, {}, "cond")
         for s in region.states:
-            parts.append(_state(f"{who}:{name}:{s}", boxes[s], s, region.doc.get(s, "")))
+            parts.append(_state(f"cond:{name}:{s}", boxes[s], s, region.doc.get(s, ""), markers=True))
         for s, doc in PLANNED_DOC.items():
             if s in boxes and s not in region.states:
                 rules = "; ".join(f"{a} --{e}--> {b}" for a, e, b, _ in PLANNED.get(name, []))
-                parts.append(_state(f"{who}:{name}:{s}", boxes[s], s + " (planned)", f"{doc}  Rules: {rules}",
+                parts.append(_state(f"cond:{name}:{s}", boxes[s], s + " (planned)", f"{doc}  Rules: {rules}",
                                     planned=True))
         y0 += h
     parts.append("</svg>")
@@ -303,7 +315,7 @@ def build_page(cfg: Dict[str, Any], seed: Optional[int] = None) -> str:
                            f"<td>{_esc(n)}</td></tr>" for rows in PLANNED.values() for a, e, b, n in rows)
     data = json.dumps(duel, ensure_ascii=False)
     return _PAGE.format(
-        turn_svg=turn_svg(turn), you_svg=condition_svg("you"), foe_svg=condition_svg("foe"),
+        turn_svg=turn_svg(turn), cond_svg=condition_svg(),
         turn_rules=rules_table(turn), cond_rules=cond_tables, cap_rows=cap_rows, planned_rows=planned_rows,
         duel_title=_esc(f"{duel['weapon']}" + (f" + {duel['offhand']}" if duel["offhand"] else "")
                         + f" vs {duel['enemy']}  (seed {duel['seed']}, {duel['outcome'].lower()})"),
@@ -338,6 +350,38 @@ svg.chart {{ width:100%; height:auto; display:block; }}
 .state.planned text {{ fill:var(--plan); font-weight:500; }}
 .state.active rect {{ fill:#5a3d17; stroke:var(--hot); stroke-width:3; }}
 .state.active text {{ fill:#fff; }}
+/* condition chart: one drawing, two machines. YOU = gold, FOE = red, both = gold fill + red outline */
+.chip {{ display:none; }}
+.chip rect {{ stroke:none; }}
+.chip text {{ font:700 9.5px system-ui; text-anchor:middle; }}
+.chip.you rect {{ fill:var(--hot); }} .chip.you text {{ fill:#1b1410; }}
+.chip.foe rect {{ fill:var(--bad); }} .chip.foe text {{ fill:#1b1410; }}
+.state.you .chip.you, .state.foe .chip.foe {{ display:inline; }}
+.state.you .box {{ fill:#5a3d17; stroke:var(--hot); stroke-width:3; }}
+.state.foe .box {{ fill:#4a201a; stroke:var(--bad); stroke-width:3; }}
+.state.you.foe .box {{ fill:#5a3d17; stroke:var(--bad); stroke-width:3; stroke-dasharray:10 5; }}
+.state.you .name, .state.foe .name {{ fill:#fff; }}
+/* the replay fills one screen: controls on top, log left, charts right */
+.stage {{ height:100vh; display:grid; grid-template-rows:auto 1fr; gap:8px; padding:10px 14px; }}
+.stage header {{ display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; }}
+.stage header h1 {{ font-size:20px; margin:0; }}
+.stage .controls {{ margin:0; flex:1 1 520px; }}
+.stage .body {{ display:grid; grid-template-columns:minmax(260px, 1fr) 2.6fr; gap:12px; min-height:0; }}
+.stage .side {{ display:flex; flex-direction:column; gap:8px; min-height:0; }}
+.stage .side .log {{ flex:1; overflow:auto; min-height:0; background:var(--panel); border:1px solid var(--line);
+                     border-radius:10px; padding:8px 10px; }}
+.stage .charts {{ display:grid; grid-template-rows:1.25fr 1fr; gap:6px; min-height:0; }}
+.stage .chartbox {{ position:relative; min-height:0; background:var(--panel); border:1px solid var(--line);
+                    border-radius:10px; padding:4px 6px 2px; display:flex; flex-direction:column; }}
+.stage .chartbox h3 {{ margin:2px 4px; font-size:13px; }}
+.stage .chartbox svg.chart {{ flex:1; min-height:0; width:100%; height:100%; }}
+.stage .legend {{ font-size:12px; margin:0; }}
+@media (max-width: 900px) {{
+  .stage {{ height:auto; }}
+  .stage .body {{ grid-template-columns:1fr; }}
+  .stage .charts {{ grid-template-rows:auto auto; }}
+  .stage .chartbox svg.chart {{ height:auto; }}
+}}
 .group rect, .lane rect {{ fill:none; stroke:var(--line); stroke-dasharray:4 4; }}
 .group text, .lane text {{ fill:var(--dim); font:12px system-ui; letter-spacing:.05em; }}
 .edge path {{ fill:none; stroke:var(--dim); stroke-width:1.4; }}
@@ -369,37 +413,36 @@ input[type=range] {{ flex:1; min-width:200px; accent-color:var(--accent); }}
 .legend span {{ margin-right:16px; }}
 .k-test {{ color:var(--test); }} .k-plan {{ color:var(--plan); }} .k-hot {{ color:var(--hot); }}
 </style></head>
-<body><main>
-<h1>Combat statecharts</h1>
-<p class="dim">Generated by <code>scripts/fsm_preview.py</code> from <code>src/dark_rpg/combat/charts.py</code>.
-Every box, arrow, guard and note below is read from the code; re-run the script after changing a rule.
-Hover a box or arrow for its meaning.</p>
-<p class="legend"><span>solid arrow = a rule</span><span class="k-test">dotted grey = tests / direct calls only</span>
-<span class="k-plan">dashed blue = designed, not built</span><span class="k-hot">gold = where the replay is now</span></p>
-
-<h2>1. Replay a real duel</h2>
-<div class="panel">
-  <div><b>{duel_title}</b></div>
-  <div class="controls">
-    <button id="first" title="Home">⏮</button><button id="prev" title="Left arrow">◀</button>
-    <button id="play" title="Space">▶ play</button><button id="next" title="Right arrow">▶</button>
-    <button id="last" title="End">⏭</button>
-    <input id="scrub" type="range" min="0" value="0">
-    <span class="step" id="stepinfo"></span>
-  </div>
-  <div class="grid wide">
-    <div>
-      <div class="bars" id="bars"></div>
-      <h3>This turn</h3>
-      <pre class="log" id="log"></pre>
+<body>
+<section class="stage">
+  <header>
+    <h1>Combat statecharts</h1>
+    <b>{duel_title}</b>
+    <div class="controls">
+      <button id="first" title="Home">⏮</button><button id="prev" title="Left arrow">◀</button>
+      <button id="play" title="Space">▶ play</button><button id="next" title="Right arrow">▶</button>
+      <button id="last" title="End">⏭</button>
+      <input id="scrub" type="range" min="0" value="0">
     </div>
-    <div><h3>Turn chart (when)</h3>{turn_svg}</div>
+  </header>
+  <div class="body">
+    <div class="side">
+      <span class="step" id="stepinfo"></span>
+      <div class="bars" id="bars"></div>
+      <p class="legend"><span class="k-hot">■ you</span> <span style="color:var(--bad)">■ enemy</span>
+        <span class="k-test">┄ tests only</span> <span class="k-plan">┄ planned</span></p>
+      <pre class="log" id="log"></pre>
+      <p class="legend dim">Space: play · ←/→: step · hover a box or arrow for its meaning · details below ↓</p>
+    </div>
+    <div class="charts">
+      <div class="chartbox"><h3>Turn chart: when things happen</h3>{turn_svg}</div>
+      <div class="chartbox"><h3>Condition chart: what each fighter may do (one machine per fighter)</h3>{cond_svg}</div>
+    </div>
   </div>
-  <div class="grid">
-    <div><h3>Your condition (what you may do)</h3>{you_svg}</div>
-    <div><h3>Enemy condition</h3>{foe_svg}</div>
-  </div>
-</div>
+</section>
+<main>
+<p class="dim">Generated by <code>scripts/fsm_preview.py</code> from <code>src/dark_rpg/combat/charts.py</code>.
+Every box, arrow, guard and note is read from the code; re-run the script after changing a rule.</p>
 
 <h2>2. Turn chart: when things happen</h2>
 <p>One per fight, <b>strict</b>: calling the combat mode out of this order raises an error instead of silently doing something odd.
@@ -428,11 +471,12 @@ const scrub = document.getElementById('scrub');
 scrub.max = Math.max(0, steps.length - 1);
 let i = 0, timer = null;
 
-function setActive(prefix, cond) {{
+// one condition drawing, two machines: mark each fighter's current state with its own class
+function setFighter(who, cond) {{
+  document.querySelectorAll('[id^="cond:"]').forEach(g => g.classList.remove(who));
   for (const [region, state] of Object.entries(cond)) {{
-    document.querySelectorAll(`[id^="${{prefix}}:${{region}}:"]`).forEach(g => g.classList.remove('active'));
-    const g = document.getElementById(`${{prefix}}:${{region}}:${{state}}`);
-    if (g) g.classList.add('active');
+    const g = document.getElementById(`cond:${{region}}:${{state}}`);
+    if (g) g.classList.add(who);
   }}
 }}
 function bar(cls, v, max) {{
@@ -447,7 +491,7 @@ function show(n) {{
   document.querySelectorAll('[id^="turn:"]').forEach(g => g.classList.remove('active'));
   const t = document.getElementById('turn:' + s.turn_state);
   if (t) t.classList.add('active');
-  setActive('you', s.you.cond); setActive('foe', s.foe.cond);
+  setFighter('you', s.you.cond); setFighter('foe', s.foe.cond);
   const who = {{turn: 'turn', you: 'you', foe: 'enemy'}}[s.chart];
   document.getElementById('stepinfo').textContent =
     `step ${{i + 1}}/${{steps.length}} · turn ${{s.turn}} · ${{who}}: ${{s.from}} —${{s.event}}→ ${{s.to}}`;

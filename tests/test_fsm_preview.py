@@ -35,15 +35,16 @@ def test_every_state_has_a_place_in_the_drawing(preview):
         assert set(region.states) <= set(preview.COND_BOXES[region.name]), region.name
 
 
-def test_page_draws_every_state_for_both_fighters_and_the_planned_ones(page):
+def test_page_draws_every_state_once_with_markers_for_both_fighters(page):
     for state in turn_chart().states:
         assert f'id="turn:{state}"' in page
-    for who in ("you", "foe"):
-        for region in condition_chart().regions:
-            for state in region.states:
-                assert f'id="{who}:{region.name}:{state}"' in page
-        for state in PLANNED_DOC:
-            assert f'id="{who}:stance:{state}"' in page
+    for region in condition_chart().regions:
+        for state in region.states:
+            assert page.count(f'id="cond:{region.name}:{state}"') == 1  # one drawing for both fighters
+    assert page.count('class="chip you"') == page.count('class="chip foe"') == sum(
+        len(r.states) for r in condition_chart().regions)
+    for state in PLANNED_DOC:
+        assert f'id="cond:stance:{state}"' in page
 
 
 def test_page_lists_every_rule_with_its_guard(page):
