@@ -356,6 +356,162 @@ So "weak guard" has 4 causes, not 1: exhaustion, not enough stamina for this hit
 - Q7: guard counter as its own menu action during COUNTER_READY (recommended), or automatic priority on whatever you do next turn?
 - Q8: weapon guard (no shield): counts as stable against light attacks only (recommended), or always weak?
 
+## 4k. Guard absorbs flat damage and pays for it in stamina (owner's idea, 2026-12-08; opinion, nothing built)
+
+**Problem today:** a guard removes a percentage (heater 60%, tower 80%), so a medium shield still lets a third of every hit through, and the eval found heater and tower are never the best off-hand.
+
+**Owner's rule:** every weapon and shield has a flat **ATK** and a flat **DEF** (guard value). When you guard, your DEF is taken off the incoming hit, and **the absorbed amount is paid in stamina instead of HP**. Weapons guard weakly, shields strongly (about double).
+
+**Recommended form:** each guard tool has DEF (how much it absorbs) and **stability** (stamina paid per absorbed point; lower = steadier). Placeholders:
+
+| Guard with | DEF | Stamina per absorbed point |
+|---|---|---|
+| a weapon (long sword) | 4 | 1.0 |
+| buckler | 6 | 1.0 (its strength is the parry) |
+| heater shield | 12 | 0.6 |
+| tower shield | 20 | 0.4 |
+
+Worked example, Beastman heavy, about 15 damage, your stamina 15:
+- heater: absorbs 12, you take **3 HP** and lose **7 stamina** (12 x 0.6); two heavies in a row and the guard breaks (4g);
+- tower: absorbs all 15, **0 HP**, **6 stamina**;
+- sword: absorbs 4, **11 HP**, **4 stamina**;
+- a Beastman light attack (about 6) on the heater: **0 HP**, **4 stamina**.
+
+**Opinion: balanced in shape, and it fixes three things at once.** Shields become worth carrying (the eval finding); blocking feels right (a good shield stops the damage, your arm pays); and stamina damage (4g) gets its main source, so "guard broken" falls out naturally when stamina hits 0 while guarding.
+
+**Risks, and what catches them:**
+- **Turtling against light weapons:** flat DEF erases small hits (a twinblade's 2 x 5 does nothing to a heater). The counter is stamina pressure: bash and heavy attacks (4g), and the stamina cost of each block. The `stalemates` eval catches endless guard loops.
+- **Guard regen:** "+4 stamina if not hit" must not apply to a turn where a hit was absorbed, or a tower shield never runs dry.
+- **Symmetry:** enemies need guard tools too (part of step 1, equipment for everyone), or the rule only helps the player.
+
+**Fits step 1:** weapons get ATK and DEF, shields get DEF and stability, enemy loadouts carry the same; build it there.
+
+**Open questions:** (a) stability per shield as above, or a plain 1 stamina per absorbed point for everything? (b) keep a small passive block while attacking with a shield (today 5-25%), or none?
+
+## 4l. Moves, damage labels, effects and resistances as one pipeline (owner's idea, 2026-12-08; design, nothing built)
+
+**What changes:** today a weapon has one damage type, and the type decides the status (slash = bleed, 8 per hit for every slash weapon). The owner wants (1) each move of a weapon to carry its own type, (2) statuses decoupled from types and tuned per weapon (a long sword bleeds less than a katana), (3) physical types with their own behaviour, (4) resistances attached by label to any piece of equipment.
+
+### The model: an attack is a damage event with labels
+```
+weapon   = base ATK, base DEF (guard), moves
+move     = multiplier, damage type label, effects (each with its own amount)
+event    = amount, labels (e.g. physical + slash), effects   ->  pipeline  ->  HP / stamina / status bars
+modifier = applies_to (a label), flat, percent               (resistances, guard absorption, weaknesses)
+```
+Example data:
+```json
+"longsword": { "atk": 6, "def": 4, "moves": {
+    "light": { "mult": 1.0, "type": "slash",  "effects": { "bleed": 4 } },
+    "heavy": { "mult": 1.5, "type": "thrust" },
+    "art":   { "name": "Rending Cut", "mult": 1.5, "type": "slash", "effects": { "bleed": 10 } } } },
+"katana":  { "atk": 7, "def": 3, "moves": { "light": { "mult": 1.0, "type": "slash", "effects": { "bleed": 10 } }, "...": {} } },
+"heater":  { "def": 12, "stability": 0.6, "resist": [ { "label": "slash", "flat": 2 } ] }
+```
+So bleed is no longer "what slash does": it is an effect a move carries, with an amount per weapon. Infusions become "replace the move types and add an effect" (Fire: type fire + burn 8).
+
+### Physical types: one behaviour each, all about defences
+Recommendation: make the three physical types a triangle against the three defences (armor, guard, stamina), so each has a clear job:
+
+| Type | Behaviour | Good against | Weak against |
+|---|---|---|---|
+| **normal** | none (default) | | |
+| **slash** | target armor (DEF) counts **x1.5** | unarmored foes (Hollow, Beastman) | armored foes (Knight) |
+| **thrust** | target armor counts **x0.5**, and it **ignores a weapon guard** (only a shield stops it) | armor, weapon-guarders | shields |
+| **blunt** | **+stamina damage** on every hit (and against a guard) | guarders, stamina | nothing special |
+
+Your "slash punishes low defence" becomes "armor stops cuts": the same idea stated as one readable rule. The menu line shows it: `Heavy attack  thrust  12 dmg 70%  (ignores half armor)`.
+
+### Resistances: modifiers that match a label
+`{ "applies_to": "slash", "flat": 2, "percent": 0.0 }` on a shield, an armor (later), an enemy or a ring. Nothing has one by default. A modifier applies to every damage event or effect whose labels include its `applies_to` (`physical`, `slash`, `fire`, `bleed` ...). Order fixed (D-D17): percent first, then flat, never below 0.
+
+### One pipeline, fixed stages (the "pointer-like" part, kept simple)
+1. **Base:** weapon ATK x move multiplier (+ scaling from attributes).
+2. **Type behaviour:** slash / thrust / blunt rules above (armor factor, guard pierce, stamina damage).
+3. **Guard:** if the target guards: flat absorption by its DEF, paid in stamina at its stability (4k); thrust skips a weapon guard.
+4. **Armor:** target DEF x the type's factor.
+5. **Resistances:** every modifier whose label matches (percent, then flat).
+6. **Clamp and apply:** HP, stamina.
+7. **On-hit effects:** each effect (bleed 4, burn 8, stamina 3 ...) goes through its own matching resistances, then into the status bars.
+
+Every stage is a small function with its own tests; labels, effect names and modifier fields come from a fixed vocabulary checked when the config loads (a typo fails at start). No expressions, no general query language (same reasoning as 4i).
+
+**Migration:** like the statechart refactor: first rebuild today's rules on the pipeline and prove the matrix identical, then change the numbers (per-weapon bleed, physical type behaviours) and let the evals judge.
+
+**Fits step 1** (equipment for everyone): weapons get ATK / DEF / moves, shields DEF / stability / resistances, enemies the same loadouts. Build them together.
+
+**Open questions:** (a) the slash rule: "armor counts x1.5" (recommended) or "bonus when the target's DEF is below a threshold"? (b) thrust: ignores a weapon guard fully (recommended) or partly?
+
+### Revision after owner feedback (2026-12-08): every effect is a value on a property
+The physical-type table above is replaced. **An effect is `{label, modifies, value_type, value}`**: which property of the target it changes, by a **flat** amount or a **percent** of that property's current value.
+
+| Effect | modifies | value_type | value | Reads as |
+|---|---|---|---|---|
+| thrust | `target.guard` (the block / absorption) | flat | 10 | "this hit treats your block as 10 lower" (owner's example) |
+| blunt | `target.stamina` | flat | 3 | "3 extra stamina damage" |
+| bleed | `target.bar.bleed` | flat | 4 (long sword) / 10 (katana) | "fills bleed by 4" |
+| slash | see below | | | |
+
+Resistances use the same shape in reverse: `{applies_to: <label>, value_type, value}` reduces an effect or damage with that label.
+
+**What is a slash, logically?** A cut is an edge drawn across a surface. Three consequences:
+1. **It sweeps an arc**, so it is **hard to step away from** (a thrust is a single point, easy to sidestep).
+2. **It spreads its force along the edge**, so it is **stopped by hard surfaces** (plate, shields) and **devastating on soft ones** (flesh, cloth).
+3. **It opens wounds** (that is what bleed models, now a separate effect).
+
+**SUPERSEDED, then DECIDED (owner, 2026-12-08): slash boosts wound effects.** The "armor absorbs a slash bonus twice" rule below was dropped: there is no armor (only the flat DEF number), and a plain damage bonus next to a slash resistance was redundant.
+
+- **Effects have a class** (fixed list, checked at startup): **wound** (bleed, poison), **elemental** (burn, freeze, shock), **mind** (frenzy), **physical** (stamina damage, block reduction).
+- **slash** = `{label: slash, modifies: effects of class wound, value_type: percent, value: 50}`. A cut opens the skin: blood out, poison in.
+- **Effects combine: a move carries a list.** Katana light = `[slash +50% wound, bleed 10]` -> bleed 15. Long sword light = `[slash, bleed 4]` -> 6. Poison long sword light = `[slash, poison 10]` -> 15. Mace = `[blunt stamina 3]`: slash would have nothing to boost. An infusion adds or replaces effects in the list.
+- **Two kinds of effect, so combining stays predictable:** *boosters* change other effects of a class (slash); *target effects* act on the target (bleed, poison, thrust's block reduction, blunt's stamina damage). Boosters never boost boosters (no loops).
+- **Order per hit:** collect the move's effects -> apply boosters to the matching target effects -> each target effect through the target's resistances (by label: `slash` cancels the boost, `bleed` reduces bleed) -> bars, HP, stamina.
+- **Thrust never boosts poison** (owner): a thrust move that should poison simply carries both effects, `[thrust, poison]`. Only slash is a catalyst.
+- **Ranks (owner):** every effect comes in ranks, written `slash+1`, `slash+2`, `slash+3` (same for bleed, thrust, poison ...). Each effect is defined once in config with one value per rank; a move names an effect and a rank. **Slash starts at +10% and rises 5% per rank** (owner, 2026-12-08). Placeholders for the others:
+
+  | Effect | +1 | +2 | +3 |
+  |---|---|---|---|
+  | slash (boost to wound effects, percent) | 10% | 15% | 20% |
+  | bleed (bar fill, flat) | 4 | 7 | 10 |
+  | poison (bar fill, flat) | 5 | 8 | 12 |
+  | thrust (block reduction, flat) | 5 | 10 | 15 |
+  | blunt (stamina damage, flat) | 2 | 3 | 5 |
+
+  Examples (composable moves): long sword = light `[slash+1, bleed+1]` -> bleed 4 x 1.10 = 4.4, heavy `[thrust+1]` -> the target's block counts 5 less; katana light `[slash+3, bleed+3]` -> 10 x 1.20 = 12; spear heavy `[thrust+2, poison+1]`.
+  A rank that does not exist (`slash+4` with three ranks defined) fails when the config loads.
+
+Older, superseded: **slash = a bonus that armor absorbs a second time ("reverse piercing").** The anti-evade proposal below was rejected (evading depends on Agility, not on the attack's shape); a current-HP bonus was considered and set aside (strong against big healthy targets, unrelated to armor; possible later as a rare weapon trait).
+
+```
+base   = weapon damage - target armor        (the normal step, unchanged)
+slash  = max(0, slash bonus - target armor)  (own step, right after armor, before resistances)
+total  = base + slash
+```
+`slash: { modifies: damage, value_type: flat, value: 4, absorbed_by: armor }`. Long sword light (9 before armor), slash 4: Hollow (armor 1) 8 + 3 = **11**; Beastman (2) 7 + 2 = **9**; Shadow Knight (6) 3 + 0 = **3**. A `slash` resistance (e.g. on a shield) then reduces what is left.
+
+Rejected proposal, kept for the record: **slash = anti-evade.** `slash: { modifies: target.evade_chance, value_type: percent, value: 25 }`, an evade against a cut is 25% less likely. Then the three physical effects each beat one defensive choice, and the triangle is readable:
+
+| Your defence | Beaten by |
+|---|---|
+| guard (block) | **thrust** (lowers the block) |
+| evade (dodge, distance) | **slash** (the arc catches you) |
+| stamina / stability (holding the guard up) | **blunt** (drains it) |
+
+Alternative: slash = anti-soft target (`target.armor`, percent bonus when armor is low). It matches point 2, but overlaps with thrust (both about armor) and leaves evade with no counter.
+
+## 4m. RPG-style simplification (owner, 2026-12-08)
+
+The owner moves the design toward a simpler, RPG-like combat:
+- **Dropped:** priority (4i), interruption and poise (4i), distance and weapon bands (4j). Reason: a high-Agility fighter could keep a heavy-weapon build from ever attacking. Now **both fighters' actions resolve every turn**.
+- **Removed from the code** (built): the spear's "cut a heavy short" and the pike's free opening strike, the only interruption pieces that existed. Matrix delta, only those two weapons: vs Beastman spear 77% -> 40%, pike 93% -> 56%; vs Shadow Knight pike 18% -> 4%. The design claim "polearms beat heavy weapons against the Beastman" no longer holds; polearms need a new identity (thrust, 4l).
+- **Stagger stays as stamina drain** (D-D11): no separate stagger bar. Blunt's stamina damage is the fast way to stagger.
+- **Ranged = ammo** (replaces the ward and the distance design). My reading of the owner's answer, to confirm:
+  - the bow's **heavy is the shot** (uses 1 ammo), its **light is a weaker melee bash**;
+  - shots deal **close to melee damage**; on a turn you shoot, a **melee-only enemy cannot hit you** (enemies with spells still can);
+  - shots **cost stamina**, so three in a row leave you drained, unable to dodge or parry, and open to punishment: knowing when to shoot is the skill;
+  - **refill:** a quiver item restores 2 ammo.
+- **Items are limited:** each item has a carry limit (3 to 5). A **potion heals 40% of max HP** (today: 20 flat).
+
 ## 5. Effort
 Medium, one slice. `resolve` in `combat/arms.py` is an if-chain today. The clean way is to turn it into the table in section 3 (data, one cell per pair), then add the three verbs, give enemies `bash` and feint data, update `duel_policy`, and rerun the matrix. Estimate: about the size of slice 2 (statuses + infusions).
 
@@ -379,6 +535,13 @@ Medium, one slice. `resolve` in `combat/arms.py` is an if-chain today. The clean
 | D-D18 | Guard with a weapon, no shield (4j) | **Decided:** stable against light attacks only; weak against heavy and bash. |
 | D-D19 | Distance at fight start | **Decided:** set per enemy (e.g. an archer starts far, the Beastman leaps in at 0). |
 | D-D20 | Guard counter (4j revision) | **Decided:** a menu choice during COUNTER_READY, never automatic; back away, feint, heal stay available. |
+| D-D21 | Effect shape (4l revision) | **Decided:** `{label, modifies, value_type: flat or percent, value}`; resistances the same shape, matched by label. Statuses are effects on moves, not tied to damage types. |
+| D-D22 | Slash (4l revision) | **Decided:** a booster: +percent to the move's **wound** effects (bleed, poison). Replaces the earlier "bonus absorbed twice by armor" rule. Effects combine as a list per move; boosters never boost boosters. |
+| D-D23 | Thrust (4l revision) | **Decided:** lowers the target's block by its value (flat 10 = the block counts 10 less). |
+| D-D24 | Blunt (4l revision) | Proposed: extra stamina damage, flat. Confirm. |
+| D-D25 | Priority, interruption, poise, distance (4i, 4j) | **Dropped (owner, 2026-12-08), 4m.** Supersedes D-D12, D-D13, D-D14, D-D16, D-D19. Spear / pike traits removed from the code. |
+| D-D26 | Ranged | **Decided, 4m:** ammo; bow heavy = shot (near-melee damage, a melee-only enemy cannot hit back that turn, costs stamina); bow light = weak melee; quiver restores 2. |
+| D-D27 | Items | **Decided, 4m:** carry limit per item (3-5); potion heals 40% of max HP. |
 | D-D9 | Build order | 1) combat-turn state machine in `arms`, 2) contested rolls + momentum, 3) evade / parry / bash + feints, matrix after each. Game-flow state machine later, with M0. |
 | D-D5 | Buckler's parry guard | Becomes "parry, improved"; guard key goes back to plain guard. |
 | D-D6 | Layout | Sketch in section 4, your edits. |

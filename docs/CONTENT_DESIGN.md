@@ -47,7 +47,7 @@ Balancing 18 weapons one by one does not scale. Each family has one moveset iden
 | Quick blades | cheap swings, weak heavy, high crit | **Dagger** (cheapest swing, crit on a hit after the enemy whiffs), **Rapier** (partly ignores DEF, weak heavy) |
 | Blades | balanced; the reference weapon | **Long sword** (baseline), **Scimitar** (combo chains cheaper), **Katana** (bleed, needs Strength and Agility) |
 | Heavy | expensive, huge damage, staggers | **Greatsword** (baseline heavy), **Great axe** (more damage, worse hit chance), **Battle axe** (medium cost, bonus against armor) |
-| Polearms | strike first | **Spear**, **Pike** (longer: free first strike each fight), **Halberd** (slower but has both axe and spear heavy) |
+| Polearms | ~~strike first~~ (removed 2026-12-08, no priority in RPG style; new identity pending, see DEFENSE_DESIGN 4l / 4m) | **Spear**, **Pike**, **Halberd** (slower but has both axe and spear heavy) |
 | Blunt | stagger and break | **Mace** (high stagger), **Spiked club** (cheap, low stagger, small bleed chance) |
 | Ranged | free opening shots, ammo | **Bow** (cheap, low damage), **Crossbow** (slow, high damage) |
 | Exotic | one odd trick each | **Whip** (ignores part of enemy block, low damage), **Scythe** (bleed on heavy), **Twinblade** (two hits per attack, high cost, Agility-hungry) |

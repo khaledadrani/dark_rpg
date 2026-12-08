@@ -28,7 +28,7 @@ from dark_rpg.combat.base import CombatMode, CombatModeError
 from dark_rpg.combat.charts import Fighters, condition_chart, constrain, sync_condition, turn_chart
 from dark_rpg.fsm import Chart
 from dark_rpg.entities import Entity, Player, apply_post_hit, crit_amplify
-from dark_rpg.status import apply_status, tick_statuses
+from dark_rpg.status import apply_status, be, s, tick_statuses
 from dark_rpg.ui import ANSI, bar
 from dark_rpg.world.enemies import make_combatant
 
@@ -42,9 +42,9 @@ BUILDS = {"slash": "bleed", "fire": "burn", "toxic": "poison",
 #: 2-turn status applied mid-turn would only bite once.
 CONTROL = ("freeze", "shock", "frenzy")
 CONTROL_MSG = {
-    "shock": "  ⚡ {name} is shocked — staggered for {turns} turns!",
-    "freeze": "  ❄  {name} freezes — no heavy blows, and blunt or heavy hits shatter, for {turns} turns!",
-    "frenzy": "  🌀 {name} is frenzied — it acts at random for {turns} turns!",
+    "shock": "  ⚡ {name} {be} shocked — staggered for {turns} turns!",
+    "freeze": "  ❄  {name} {be} frozen — no heavy blows, and blunt or heavy hits shatter, for {turns} turns!",
+    "frenzy": "  🌀 {name} {be} frenzied — random actions for {turns} turns!",
 }
 #: display order of the six attributes (fight screen, arena)
 ATTR_ORDER = ("vit", "end", "str", "agi", "int", "arc")
@@ -89,7 +89,6 @@ class ArmsState:
     fresh: set = field(default_factory=set)
     #: the fighter's condition (stance / mind / body), see combat/charts.py
     cond: Chart = field(default_factory=condition_chart)
-    opener: bool = False
     phase: int = -1
     note: str = ""
 
@@ -287,16 +286,16 @@ def add_buildup(target: Entity, kind: str, amount: float, cfg: Dict[str, Any], m
     if kind == "bleed":
         burst = max(1, int(target.max_hp * bu["bleed_burst_pct"]))
         target.take_damage(burst)
-        msgs.append(f"  🩸 {target.name} bleeds out for {burst} damage!")
+        msgs.append(f"  🩸 {target.name} bleed{s(target.name)} out for {burst} damage!")
     elif kind in CONTROL:
         turns = int(bu["control_turns"][kind])
         state.control[kind] = turns
         state.fresh.add(kind)
-        msgs.append(CONTROL_MSG[kind].format(name=target.name, turns=turns))
+        msgs.append(CONTROL_MSG[kind].format(name=target.name, be=be(target.name), turns=turns))
     else:
         spec = {s["name"]: s for s in cfg.get("status_effects", [])}.get(kind, {"duration": 3, "power": 2})
         apply_status(target, kind, spec["duration"], spec["power"])
-        msgs.append(f"  ☣  {target.name} is {kind}ed!")
+        msgs.append(f"  ☣  {target.name} {be(target.name)} {kind}ed!")
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -322,6 +321,10 @@ class ArmsCombatMode(CombatMode):
         self._prepare_menu(self._lo)  # a usable menu before the first fight
         #: when things may happen in a fight (combat/charts.py); strict: out of order raises
         self.turn = turn_chart()
+        #: (player, enemy) of the fight on screen, set by hud(): the menu and the
+        #: telegraph use it to show numbers against this enemy
+        self._view: Optional[Tuple[Entity, Entity]] = None
+        self._turn_no = 0
 
     # ── setup ───────────────────────────────────────────────────────────
     def max_stamina(self) -> int:
@@ -329,6 +332,7 @@ class ArmsCombatMode(CombatMode):
 
     def start_combat(self, combatant: Entity) -> None:
         self.turn.send("start")
+        self._view, self._turn_no = None, 0
         state = _st(combatant)
         # per-fight conditions start clean (a dungeon player is reused across fights)
         state.control, state.fresh, state.cond = {}, set(), condition_chart()
@@ -352,7 +356,6 @@ class ArmsCombatMode(CombatMode):
         state.ward = state.ward_cap = ward.get("cap", 0)
         state.ward_regen = ward.get("regen", 0)
         state.buildup = {}
-        state.opener = w.get("trait") == "opener"
         self._prepare_menu(lo)
 
     def _prepare_menu(self, lo: Loadout) -> None:
@@ -403,7 +406,91 @@ class ArmsCombatMode(CombatMode):
 
     # ── menu / hooks ────────────────────────────────────────────────────
     def action_menu(self) -> List[Tuple[str, str]]:
-        return list(self._menu)
+        """The menu.  Once a fight is on screen (hud() records who is fighting),
+        every line shows live numbers against this enemy: damage, hit chance,
+        cost, and what it adds (bleed, stamina damage).  Before that, plain labels."""
+        if self._view is None:
+            return list(self._menu)
+        player, enemy = self._view
+        return [(key, self._live_label(self._keys[key], player, enemy)) for key, _ in self._menu]
+
+    def _live_label(self, action: str, player: Entity, enemy: Entity) -> str:
+        """One menu line: name | effect | price | notes (fixed columns so they line up)."""
+        lo = self._lo or default_loadout(self.cfg)
+        sk = self._skills.get(action, {})
+        pst = _st(player)
+        cost, mp = int(sk.get("cost", 0)), int(sk.get("mp", 0))
+        price = (f"{cost} STA" if cost else "") + (f" {mp} MP" if mp else "")
+        notes: List[str] = []
+        kind = sk.get("kind")
+        if kind == "strike":
+            name = {"light": "Light attack", "heavy": "Heavy attack"}.get(sk["slot"], sk["name"])
+            dmg, dtype, mult_t, shatter = self._hit_damage(enemy, lo, sk, int(getattr(player, "combo", 0)) + 1)
+            hits = int(sk["hits"])
+            effect = f"{hits}x{dmg} dmg" if hits > 1 else f"{dmg} dmg"
+            effect += f" {self._hit_chance(lo, sk)}%"
+            if mult_t > 1:
+                notes.append("weak!")
+            elif mult_t < 1:
+                notes.append("resisted")
+            if shatter > 1:
+                notes.append("shatter")
+            amount = sk["buildup"] if sk["buildup"] is not None else lo.weapon["buildup"]
+            if BUILDS.get(dtype) and amount:
+                notes.append(f"+{amount:g} {BUILDS[dtype]}")
+            for extra_kind, extra_amt in (lo.weapon.get("extra") or {}).items():
+                notes.append(f"+{extra_amt:g} {extra_kind}")
+            stagger = sk["stagger"] + (self.arms["stats"]["blunt_stagger"] if dtype == "blunt" else 0)
+            if stagger:
+                notes.append(f"-{stagger} foe STA")
+        elif kind == "heal":
+            name = sk["name"]
+            base = self.arms["stats"]["base"]
+            amount = int(sk["spell_power"] + sum(c * (lo.stats[s] - base) for s, c in sk.get("scale", {}).items()))
+            effect = f"+{amount} HP"
+        elif kind == "regen":
+            name = sk["name"]
+            spec = {s["name"]: s for s in self.cfg.get("status_effects", [])}.get("regen", {"duration": 3, "power": 3})
+            effect = f"+{spec['power']} HP x{spec['duration']}"
+        elif action == "guard":
+            sh = lo.shield
+            if sh is None:
+                name, effect = "Defend", "half dmg"
+                notes.append(f"+{self.SC['regen_guard_idle']} STA if not hit")
+            else:
+                g = sh["guard"]
+                name = f"Guard ({g['kind']})"
+                if g["kind"] == "parry":
+                    effect = "parry"
+                    notes.append("0 dmg + counter vs a normal attack; fails vs heavy")
+                else:
+                    effect = f"block {int(g['block'] * 100)}%"
+                    notes.append(f"+{self.SC['regen_guard_idle']} STA if not hit")
+                price = f"{g['cost']} STA"
+        elif action == "use":
+            name = "Item"
+            inv = getattr(player, "consumables", {}) or {}
+            if inv.get("potion") and player.hp < player.max_hp:
+                effect = "potion +20 HP"
+            elif inv.get("oil"):
+                effect = "oil: burn foe"
+            elif inv.get("poison_vial"):
+                effect = "poison foe"
+            elif inv.get("rations"):
+                effect = "rations"
+            else:
+                effect = "nothing usable"
+            held = ", ".join(f"{k.replace('_', ' ')} x{n}" for k, n in inv.items() if n)
+            if held:
+                notes.append(held)
+        else:
+            return dict(self._menu).get(action, action)
+        if cost and player.stamina < cost:
+            notes.append("too tired")
+        elif mp and pst.mp < mp:
+            notes.append("not enough MP")
+        line = f"{name:<20} {effect:<15} {price:<9}"
+        return (line + "  " + ", ".join(notes)).rstrip() if notes else line.rstrip()
 
     def action_for_key(self, key: str) -> str:
         return self._keys.get(key, self.idle_action())
@@ -454,7 +541,38 @@ class ArmsCombatMode(CombatMode):
             return head + f"  {enemy.name} is out of stamina, catching its breath — it can only weakly block."
         if state.control.get("frenzy"):
             head += f"  🌀 {enemy.name} is frenzied!\n"
-        return head + f"  {enemy.name} prepares to {action.upper()}!"
+        what = {"attack": "an ATTACK", "heavy": "a HEAVY attack", "spell": "a SPELL",
+                "defend": "to DEFEND"}.get(action, action.upper())
+        line = f"  ▶ {enemy.name} prepares {what}{self._threat(enemy, action)}"
+        if self.color_on:
+            line = f"{ANSI['yellow']}{line}{ANSI['reset']}"
+        return head + line
+
+    def _threat(self, enemy: Entity, action: str) -> str:
+        """What the telegraphed attack would do to you, and what your guard leaves
+        (an estimate: crits and a frozen shatter are not counted)."""
+        if action not in ENEMY_THRESHOLD or self._view is None:
+            return ""
+        player = self._view[0]
+        lo = self._lo or default_loadout(self.cfg)
+        tpl = enemy.template or {}
+        atk = enemy.effective_atk + self._atk_bonus(enemy)
+        dtype = tpl.get("spell_type", "fire") if action == "spell" else tpl.get("damage_type", "slash")
+        phys = dtype in PHYSICAL
+        dmg = max(1, int(atk * ENEMY_MULT[action]) - player.effective_defense)
+        chance = 5 * max(0, min(20, 20 - (ENEMY_THRESHOLD[action] - atk)))
+        sh = lo.shield
+        # what you take if you attack instead: a shield still blocks a little (passive)
+        passive = sh["passive"] if sh is not None and phys else 0.0
+        if_attack = max(1, int(dmg * (1 - passive)))
+        if sh is not None and sh["guard"]["kind"] == "parry":
+            guard = "parry: 0 + counter" if action == "attack" and phys else f"parry fails: {dmg}"
+        elif sh is not None:
+            red = sh["guard"]["block"] if phys else self.arms["stats"]["magic_block"]
+            guard = f"guard: ~{max(1, int(dmg * (1 - red)))}"
+        else:
+            guard = f"defend: ~{max(1, dmg // 2)}"
+        return f" ({chance}% to hit): ~{if_attack} {dtype} if you attack · {guard}"
 
     # ── control statuses ────────────────────────────────────────────────
     def _frenzy_action(self, rng: random.Random) -> str:
@@ -472,7 +590,8 @@ class ArmsCombatMode(CombatMode):
             state.control[kind] -= 1
             if state.control[kind] <= 0:
                 del state.control[kind]
-                msgs.append(f"  {ent.name} is no longer {'frenzied' if kind == 'frenzy' else kind + ('d' if kind == 'shock' else 'n')}.")
+                msgs.append(f"  {ent.name} {be(ent.name)} no longer "
+                            f"{'frenzied' if kind == 'frenzy' else kind + ('d' if kind == 'shock' else 'n')}.")
         state.fresh.clear()
 
     def _shatter(self, target: Entity, dtype: str, heavy: bool) -> float:
@@ -541,6 +660,7 @@ class ArmsCombatMode(CombatMode):
         """
         ctx = Fighters(player, enemy)
         self.turn.send("choose")
+        self._turn_no += 1
         t = _Turn(cast(Player, player), enemy, p_action, e_action, rng, self._lo or default_loadout(self.cfg))
         self._phase_tick(t)
         self.turn.send("check", ctx)
@@ -584,22 +704,13 @@ class ArmsCombatMode(CombatMode):
         t.hp_start = player.hp
         t.p_def = player.effective_defense
 
-        # pike: one free light strike at the very start of the fight
-        if pst.opener and "light" in self._skills:
-            pst.opener = False
-            msgs.append("  Your reach gives you the first strike!")
-            self._strike(player, enemy, lo, self._skills["light"], "opener", rng, msgs, free=True)
-
+        # RPG style (owner, 2026-12-08): no priority, no interruption; both
+        # fighters' actions resolve every turn. The spear's "cut a heavy short"
+        # and the pike's free opening strike were removed with it.
         p_action = t.p_action
         skill = self._skills.get(p_action)
         if skill and skill["kind"] == "strike":
-            landed = self._strike(player, enemy, lo, skill, t.e_action, rng, msgs)
-            if landed and lo.weapon.get("trait") in ("first_strike", "opener"):
-                if t.e_action == "heavy":
-                    t.e_action = "attack"  # cut short: a heavy blow becomes a weak swing
-                    msgs.append(f"  Your longer reach cuts {enemy.name} off — its heavy blow becomes a weak swing!")
-            if enemy.hp <= 0 and lo.weapon.get("trait") in ("first_strike", "opener"):
-                t.e_action = "dead"
+            self._strike(player, enemy, lo, skill, t.e_action, rng, msgs)
         elif skill and skill["kind"] in ("heal", "regen"):
             msgs.extend(self._heal(player, lo, skill))
         elif p_action == "guard":
@@ -657,6 +768,32 @@ class ArmsCombatMode(CombatMode):
         self._condition(enemy)
 
     # ── player skills ───────────────────────────────────────────────────
+    # ── damage math, shared by the real strike and the menu preview ────
+    def _accuracy(self, lo: Loadout, sk: Dict[str, Any]) -> int:
+        """d20 + this must beat THRESHOLD[slot] to land."""
+        w = lo.weapon
+        return int(self.SC["base_acc"] + sk["hit"] + (w["hit"] if sk["slot"] != "spell" else 0)
+                   + (lo.stats["agi"] - self.arms["stats"]["base"]) // self.arms["stats"]["agi_acc_div"])
+
+    def _hit_chance(self, lo: Loadout, sk: Dict[str, Any]) -> int:
+        """Percent chance one hit lands (rolls 1..20 that beat the threshold)."""
+        need = THRESHOLD[sk["slot"]] - self._accuracy(lo, sk)
+        return 5 * max(0, min(20, 20 - need))
+
+    def _hit_damage(self, enemy: Entity, lo: Loadout, sk: Dict[str, Any],
+                    combo: int) -> Tuple[int, str, float, float]:
+        """One landed hit at *combo* (counting this hit), before the target's
+        defend halving: (damage, damage type, type multiplier, shatter)."""
+        w = lo.weapon
+        power = self._power(lo, sk)
+        dtype = sk["type"] if sk["slot"] == "spell" else w["type"]
+        mult_t = type_mult(enemy, dtype)
+        pierce = max(sk["pierce"], self.arms["stats"]["pierce_type"] if dtype == "pierce" else 0.0)
+        eff_def = enemy.effective_defense * (1 - pierce)
+        dmg = int(power * sk["mult"]) + (combo - 1) * (1 + w.get("combo_bonus", 0)) - int(eff_def)
+        shatter = self._shatter(enemy, dtype, sk["slot"] == "heavy")
+        return max(1, int(dmg * mult_t * shatter)), dtype, mult_t, shatter
+
     def _strike(self, player: Player, enemy: Entity, lo: Loadout, sk: Dict[str, Any], e_action: str,
                 rng: random.Random, msgs: List[str], free: bool = False) -> bool:
         """One player strike skill.  Returns True if it landed at least once."""
@@ -671,23 +808,15 @@ class ArmsCombatMode(CombatMode):
             player.spend_sta(sk["cost"])
             if player.stamina == 0:
                 player.exhausted = True
-        power = self._power(lo, sk)
         w = lo.weapon
-        dtype = sk["type"] if sk["slot"] == "spell" else w["type"]
-        mult_t = type_mult(enemy, dtype)
-        acc = (self.SC["base_acc"] + sk["hit"] + (w["hit"] if sk["slot"] != "spell" else 0)
-               + (lo.stats["agi"] - self.arms["stats"]["base"]) // self.arms["stats"]["agi_acc_div"])
+        acc = self._accuracy(lo, sk)
         landed = False
         for _ in range(int(sk["hits"])):
             if rng.randint(1, 20) + acc <= THRESHOLD[sk["slot"]]:
                 continue
             landed = True
             player.combo += 1
-            pierce = max(sk["pierce"], self.arms["stats"]["pierce_type"] if dtype == "pierce" else 0.0)
-            eff_def = enemy.effective_defense * (1 - pierce)
-            dmg = int(power * sk["mult"]) + (player.combo - 1) * (1 + w.get("combo_bonus", 0)) - int(eff_def)
-            shatter = self._shatter(enemy, dtype, sk["slot"] == "heavy")
-            dmg = max(1, int(dmg * mult_t * shatter))
+            dmg, dtype, mult_t, shatter = self._hit_damage(enemy, lo, sk, player.combo)
             if e_action == "defend" and w.get("trait") != "bypass_guard":
                 dmg = max(1, dmg // 2)
             enemy.take_damage(dmg)
@@ -795,10 +924,16 @@ class ArmsCombatMode(CombatMode):
 
     # ── display ─────────────────────────────────────────────────────────
     def hud(self, player: Entity, enemy: Entity) -> List[str]:
+        """Two blocks of three lines: bars / what they carry + statuses / attributes.
+        Also records who is fighting, so the menu and the telegraph can show
+        numbers against this enemy."""
+        self._view = (player, enemy)
         c = self.color_on
-        hp_c, sta_c, mp_c = (ANSI["green"], ANSI["cyan"], ANSI["magenta"]) if c else ("", "", "")
+        hp_c, sta_c = (ANSI["green"], ANSI["cyan"]) if c else ("", "")
         rst = ANSI["reset"] if c else ""
+        dim = "\033[2m" if c else ""
         pst, est = _st(player), _st(enemy)
+        lo = pst.loadout or self._lo or default_loadout(self.cfg)
 
         bar_c = {"bleed": ANSI["red"], "burn": ANSI["yellow"], "poison": ANSI["green"],
                  "freeze": ANSI["cyan"], "shock": ANSI["yellow"], "frenzy": ANSI["magenta"],
@@ -808,42 +943,54 @@ class ArmsCombatMode(CombatMode):
             col = bar_c.get(kind, "")
             return f"{col}{text}{rst}" if col else text
 
-        def tags(ent: Entity) -> str:  # active statuses in their bar's colour; control ones with turns left
+        def statuses(ent: Entity, state: ArmsState) -> str:
+            # active statuses in their bar's colour (control ones with turns left),
+            # then a short bar per status being built up; nothing when there is nothing
             parts = [paint(s.kind, s.kind) for s in ent.statuses]
-            parts += [paint(k, f"{k} {n}t") for k, n in sorted(_st(ent).control.items()) if n > 0]
-            return f"  [{', '.join(parts)}]" if parts else ""
+            parts += [paint(k, f"{k} {n}t") for k, n in sorted(state.control.items()) if n > 0]
+            out = f"  [{', '.join(parts)}]" if parts else ""
+            for k, v in state.buildup.items():
+                if v:
+                    t = int(buildup_threshold(ent, k, self.cfg))
+                    out += f"  {k.upper()} {bar(int(v), t, width=6, fill='▰', empty='▱', color=bar_c.get(k, ''), reset=rst)}"
+            return out
 
-        def buildup_bars(ent: Entity, state: ArmsState) -> List[str]:
-            # one bar per status being built up; an empty bar is hidden
-            return [
-                f"  {'':6} {bar(int(v), int(buildup_threshold(ent, k, self.cfg)), width=10, fill='▒', empty='░', color=bar_c.get(k, ''), reset=rst)}  {k.upper()}"
-                for k, v in state.buildup.items() if v
-            ]
-
-        def attr_line(attrs: Optional[Dict[str, int]]) -> List[str]:
-            # same order and width on both sides, so the two lines compare at a glance
-            if not attrs:
+        def attrs(values: Optional[Dict[str, int]]) -> List[str]:
+            # same order and width on both sides, dimmed: reference, not alarm
+            if not values:
                 return []
-            return ["  " + " " * 7 + "  ".join(f"{k.upper()} {attrs[k]:>2}" for k in ATTR_ORDER if k in attrs)]
+            return [f"       {dim}" + "  ".join(f"{k.upper()} {values[k]:>2}" for k in ATTR_ORDER if k in values)
+                    + rst]
 
-        lines = [
-            f"\n  ── COMBAT ── {player.name} vs {enemy.name} ──",
-            f"  {'You':<6} {bar(player.hp, player.max_hp, color=hp_c, reset=rst)}{tags(player)}",
-            *attr_line(pst.loadout.stats if pst.loadout else None),
-            f"  {'':6} {bar(player.stamina, player.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
+        def bars(ent: Entity, state: ArmsState, caster: bool) -> str:
+            out = (f"HP {bar(ent.hp, ent.max_hp, color=hp_c, reset=rst)}  "
+                   f"STA {bar(ent.stamina, ent.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}")
+            if caster and state.max_mp:
+                out += f"  MP {state.mp}/{state.max_mp}"
+            if state.ward_cap:
+                out += f"  WARD {state.ward}/{state.ward_cap}"
+            return out
+
+        w = lo.weapon
+        carry = w["name"] + (f" + {lo.offhand['name']}" if lo.offhand else "") + f"  ({w['type']})"
+        tpl = enemy.template or {}
+        foe = f"{enemy.name}  ({tpl.get('damage_type', 'slash')})  DEF {enemy.effective_defense}"
+        weak = sorted(set(tpl.get("weak", [])) | {k for k, v in tpl.get("type_mult", {}).items() if v > 1})
+        resist = sorted(set(tpl.get("resist", [])) | {k for k, v in tpl.get("type_mult", {}).items() if v < 1})
+        if weak:
+            foe += f"  weak: {', '.join(weak)}"
+        if resist:
+            foe += f"  resists: {', '.join(resist)}"
+        title = f"── Turn {self._turn_no + 1} · {player.name} vs {enemy.name} "
+        return [
+            f"\n  {title}{'─' * max(3, 58 - len(title))}",
+            f"  YOU  {bars(player, pst, bool(lo.spells))}",
+            f"       {carry}{statuses(player, pst)}",
+            *attrs(lo.stats),
+            f"  FOE  {bars(enemy, est, False)}",
+            f"       {foe}{statuses(enemy, est)}",
+            *attrs(tpl.get("attrs")),
         ]
-        if pst.max_mp and pst.loadout is not None and pst.loadout.spells:  # MP only matters to casters
-            lines.append(f"  {'':6} {bar(pst.mp, pst.max_mp, width=10, fill='▒', empty='░', color=mp_c, reset=rst)}  MP")
-        if pst.ward_cap:
-            lines.append(f"  {'':6} {bar(pst.ward, pst.ward_cap, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  WARD")
-        lines += buildup_bars(player, pst)
-        lines += [
-            f"  {'Foe':<6} {bar(enemy.hp, enemy.max_hp, color=hp_c, reset=rst)}  ATK {enemy.effective_atk}  DEF {enemy.effective_defense}{tags(enemy)}",
-            *attr_line((enemy.template or {}).get("attrs")),
-            f"  {'':6} {bar(enemy.stamina, enemy.max_sta, width=10, fill='▒', empty='░', color=sta_c, reset=rst)}  STA",
-        ]
-        lines += buildup_bars(enemy, est)
-        return lines
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -864,7 +1011,6 @@ def duel_policy(mode: ArmsCombatMode, player: Player, enemy: Entity, intent: str
     st = _st(player)
     lo = st.loadout
     assert lo is not None
-    w = lo.weapon
     if player.hp < player.max_hp * 0.4 and player.has_consumable("potion"):
         return "use"
     heals = [a for a, s in skills.items() if s["kind"] == "heal" and st.mp >= s["mp"]]
@@ -893,10 +1039,7 @@ def duel_policy(mode: ArmsCombatMode, player: Player, enemy: Entity, intent: str
             return max(finishers, key=expected)
         if normal:
             return max(normal, key=lambda a: expected(a) / max(1, skills[a]["mp"]))
-    interrupts = w.get("trait") in ("first_strike", "opener")
     parry = bool(lo.shield and lo.shield["guard"]["kind"] == "parry")
-    if intent == "heavy" and interrupts and "light" in skills:
-        return "light"
     if intent == "heavy" and player.stamina >= 6 and not parry:
         return "guard"
     if intent == "attack" and parry and player.stamina >= 3:

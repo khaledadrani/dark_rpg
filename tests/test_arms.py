@@ -128,6 +128,23 @@ def test_bleed_buildup_triggers_a_burst_then_resets(cfg):
     assert foe.arms.buildup["bleed"] == 0 and any("bleeds out" in m for m in msgs)
 
 
+def test_status_messages_speak_to_the_player_as_you(cfg):
+    """Found live, 2026-12-08: the arena player is named 'You' and got 'You bleeds out'."""
+    from dark_rpg.status import apply_status, tick_statuses
+    player = make_player(cfg, "longsword")  # named "You"
+    msgs: list[str] = []
+    add_buildup(player, "bleed", 100, cfg, msgs)
+    add_buildup(player, "shock", 100, cfg, msgs)
+    add_buildup(player, "poison", 100, cfg, msgs)
+    apply_status(player, "regen", 1, 3)
+    player.hp -= 10
+    msgs += tick_statuses(player, cfg, None)
+    text = "\n".join(msgs)
+    assert "You bleed out" in text and "You are shocked" in text and "You are poisoned" in text
+    assert "You are poisoning" in text or "You are poisoned" in text
+    assert "You bleeds" not in text and "You is" not in text and "You regenerates" not in text
+
+
 def test_status_resist_raises_the_threshold(cfg):
     knight = _enemy(cfg, "shadow_knight")  # bleed resist x2.0 -> threshold 40
     msgs: list[str] = []
@@ -204,12 +221,17 @@ def test_heavy_blunt_hit_staggers_and_exhausts_the_enemy(cfg):
     assert foe.exhausted
 
 
-def test_spear_cuts_a_heavy_blow_short(cfg):
-    mode, player, foe = _fight(cfg, "spear", enemy="beastman")
-    before = player.hp
-    msgs = mode.resolve(player, foe, "light", "heavy", StubRng(roll=20))
-    assert any("weak swing" in m for m in msgs)
-    assert before - player.hp < 2 * foe.atk - player.defense  # less than a full heavy
+def test_no_weapon_interrupts_an_attack_both_fighters_deal_damage(cfg):
+    """Owner, 2026-12-08: priority and interruption are dropped (RPG style:
+    both deal damage). The spear's 'cut a heavy short' and the pike's free
+    opening strike were the last pieces of it."""
+    for weapon in ("spear", "pike"):
+        mode, player, foe = _fight(cfg, weapon, enemy="beastman")
+        before_p, before_e = player.hp, foe.hp
+        msgs = mode.resolve(player, foe, "light", "heavy", StubRng(roll=20))
+        assert not any("weak swing" in m or "first strike" in m for m in msgs), weapon
+        assert foe.hp < before_e  # you hit
+        assert before_p - player.hp >= 2 * foe.atk - player.defense  # its full heavy lands too
 
 
 def test_parry_counters_an_attack_but_not_a_heavy(cfg):
@@ -339,8 +361,9 @@ def test_blunt_beats_quick_blades_against_the_shadow_knight(cfg):
     assert _hp(cfg, ["mace", "spiked_club"], "shadow_knight") > _hp(cfg, ["dagger", "rapier"], "shadow_knight") + 0.1
 
 
-def test_polearms_beat_heavy_weapons_against_the_beastman(cfg):
-    assert _hp(cfg, ["spear", "pike"], "beastman") > _hp(cfg, ["greatsword", "great_axe"], "beastman")
+# "polearms beat heavy weapons against the Beastman" was removed on 2026-12-08:
+# that edge came only from the spear / pike interruption traits, dropped with
+# priority and interruption (RPG style). Polearms need a new identity (thrust, 4l).
 
 
 def test_every_weapon_beats_a_plain_hollow_most_of_the_time(cfg):
@@ -380,7 +403,7 @@ def test_a_slashing_enemy_can_make_the_player_bleed(cfg):
     _hits(mode, player, beast, "guard", "attack", 2)
     assert player.arms.buildup["bleed"] == 2 * per_hit  # 16 of 20: the bar shows it coming
     msgs = mode.resolve(player, beast, "guard", "attack", StubRng(roll=20))
-    assert any("You bleeds out" in m or "bleeds out" in m for m in msgs)
+    assert any("You bleed out" in m for m in msgs)
 
 
 def test_regen_incantation_gives_regen_a_source(cfg):

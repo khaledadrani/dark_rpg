@@ -41,6 +41,17 @@ class StatusEffect:
                    power=data["power"], data=data.get("data", {}))
 
 
+def be(name: str) -> str:
+    """'are' for the player addressed as "You", else 'is'.
+    Found live, 2026-12-08: the arena player is named "You" and read "You is poisoned"."""
+    return "are" if name == "You" else "is"
+
+
+def s(name: str) -> str:
+    """Third-person verb ending: '' for "You" ("You bleed"), 's' otherwise ("Hollow bleeds")."""
+    return "" if name == "You" else "s"
+
+
 def tick_statuses(entity, cfg: dict, rng) -> List[str]:
     """Advance every status on *entity* by one turn; return messages.
 
@@ -60,16 +71,16 @@ def tick_statuses(entity, cfg: dict, rng) -> List[str]:
         if spec.get("kind") in ("burn", "poison"):
             entity.take_damage(per_tick)
             msgs.append(
-                f"  ☣  {entity.name} is {status.kind}ing — {per_tick} damage."
+                f"  ☣  {entity.name} {be(entity.name)} {status.kind}ing — {per_tick} damage."
             )
         elif spec.get("kind") == "regen":
             healed = min(per_tick, entity.max_hp - entity.hp)
             entity.hp = min(entity.max_hp, entity.hp + per_tick)
             if healed:
-                msgs.append(f"  ✚  {entity.name} regenerates {healed} HP.")
+                msgs.append(f"  ✚  {entity.name} regenerate{s(entity.name)} {healed} HP.")
         status.duration -= 1
         if not status.is_active():
-            msgs.append(f"  {entity.name} is no longer {status.kind}.")
+            msgs.append(f"  {entity.name} {be(entity.name)} no longer {status.kind}.")
 
     # drop expired effects
     entity.statuses = [s for s in statuses if s.is_active()]
