@@ -1,5 +1,7 @@
 # tests/eval_tests/: simulation evals
 
+**Scope (owner, 2026-12-08): the `arms` prototype** (`dark-rpg --prototype`, groundwork for the Wanderer mode). The classic dungeon is on hold and not evaluated here.
+
 Sibling to the unit tests (`tests/test_*.py`), but a different kind of test. A unit test checks one rule with a scripted fight. An eval plays thousands of real, seeded fights and judges the system as a whole: is anything **broken**, **unexpected** or **unbalanced**?
 
 Adapted from the owner's live-model eval convention in agentnet (`tests/eval_tests/` there): a documented scenario, concrete pass/fail criteria, and a saved trace per run, so "it seemed fine once" becomes a finding that can be re-run. The difference: these need no model and are deterministic, so they score themselves.
@@ -38,7 +40,7 @@ Every threshold is a first guess, written next to its check in `run_evals.py` an
 | [invariants_fuzz](scenarios/invariants_fuzz.md) | broken? | 2026-12-08 PASS: 6,876 random-player duels, 0 crashes, 0 violations |
 | [determinism](scenarios/determinism.md) | broken? | 2026-12-08 PASS: 40/40 replays identical |
 | [stalemates](scenarios/stalemates.md) | broken? / pacing | 2026-12-08 WARN: no fight hit the cap; 4 slow matchups (25-28 turns), all vs the Shadow Knight |
-| [dungeon_runs](scenarios/dungeon_runs.md) | regression / balance | 2026-12-08 WARN: stamina 37.3%, posture 76.7% (baselines held); **arms 0.0%** of 150 runs |
+| [arena_sessions](scenarios/arena_sessions.md) | broken? (the real entry point) | 2026-12-08 PASS: 300 sessions, 742 fights through the real fight loop, random keys incl. flee; 0 crashes |
 | [balance_weapons](scenarios/balance_weapons.md) | balance | 2026-12-08 WARN: 10 of 19 weapons dominated; Shadow Knight 0..68%; boss 8% (long sword) .. 77% (pike) |
 | [balance_options](scenarios/balance_options.md) | balance | 2026-12-08 WARN: light-spam as good for 7 weapons; heavy / poison / blood infusions never best; heater / tower never best |
 | [status_frequency](scenarios/status_frequency.md) | balance | 2026-12-08 PASS: no control status above 35% of turns |

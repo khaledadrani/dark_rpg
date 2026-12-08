@@ -1,4 +1,8 @@
-"""Simulation evals: is anything broken, unexpected or unbalanced?
+"""Simulation evals of the arms prototype: is anything broken, unexpected or unbalanced?
+
+Scope (owner, 2026-12-08): the arms combat mode and the arena that
+`dark-rpg --prototype` runs, groundwork for the Wanderer mode. The classic
+dungeon is on hold and deliberately not evaluated here.
 
 Not unit tests (those live in tests/test_*.py and check one rule each). An
 eval plays thousands of real fights and judges the system as a whole. Each
@@ -45,7 +49,6 @@ from dark_rpg.combat.arms import (  # noqa: E402
 )
 from dark_rpg.combat.charts import wanted_condition  # noqa: E402
 from dark_rpg.config import load_config  # noqa: E402
-from dark_rpg.testing import run_simulation, smart_policy  # noqa: E402
 from dark_rpg.world.enemies import make_combatant  # noqa: E402
 
 TRACES = pathlib.Path(__file__).resolve().parent / "traces"
@@ -255,23 +258,55 @@ def sc_stalemates(cfg: dict, n: int, seed: int) -> Report:
     return rep
 
 
-def sc_dungeon_runs(cfg: dict, n: int, seed: int) -> Report:
-    rep = Report("dungeon_runs", "Whole dungeon runs, every combat mode, the standard smart player")
-    rows = {}
-    for mode in ("stamina", "posture", "arms"):
-        s = run_simulation(cfg, combat_mode=mode, policy=smart_policy, runs=n, seed_base=seed)
-        rows[mode] = s
-    # baselines from docs/TESTING.md (smart policy): stamina ~35.5%, posture ~77%
-    for mode, base in (("stamina", 35.5), ("posture", 77.0)):
-        got = rows[mode]["win_rate"] * 100
-        rep.add(f"{mode} win rate near its baseline ({base}%)", abs(got - base) <= 6, f"{got:.1f}% over {n} runs",
-                severity="WARN")
-    arms_win = rows["arms"]["win_rate"] * 100
-    rep.add("arms dungeon is winnable by the smart player (>= 10%)", arms_win >= 10, f"{arms_win:.1f}% over {n} runs",
-            severity="WARN")
-    rep.section(table(["mode", "win%", "floors", "level", "deaths", "fights"],
-                      [[m, f"{s['win_rate'] * 100:.1f}", f"{s['avg_floors_cleared']:.1f}", f"{s['avg_level']:.1f}",
-                        f"{s['avg_deaths']:.1f}", f"{s['avg_fights']:.1f}"] for m, s in rows.items()]))
+def sc_arena_sessions(cfg: dict, n: int, seed: int) -> Report:
+    """The prototype as the player meets it: `dark-rpg --prototype` -> run_arena ->
+    Game.run_combat (menu, flee, invalid keys, 'fight again'), through GameIO."""
+    from dark_rpg.arena import run_arena
+    from dark_rpg.testing import FakeIO
+
+    rep = Report("arena_sessions", "The prototype entry point survives any player: picks, flee, bad keys, many fights")
+    crashes: list[str] = []
+    bad_results: list[str] = []
+    fights = 0
+    outcomes = {"win": 0, "dead": 0, "fled": 0}
+    for k in range(n):
+        rng = random.Random(seed + k)
+        pick_loadout = k % 2 == 1  # half the sessions choose their own loadout, half use the preset
+        fights_wanted = rng.randint(1, 4)
+        asked = {"again": 0}
+
+        def respond(p: Any, rng: random.Random = rng, fights_wanted: int = fights_wanted,
+                    asked: dict = asked) -> str | None:
+            if p.kind == "arena_pick":
+                opts = p.state["options"]
+                return rng.choice([*opts, "", "nonsense", str(len(opts) + 3)])  # incl. Enter and bad answers
+            if p.kind == "combat_action":
+                return rng.choice(["1", "2", "3", "4", "5", "5c", "6", "u", "f", "", "x"])
+            if p.kind == "arena_again":
+                asked["again"] += 1
+                return "y" if asked["again"] < fights_wanted else "n"
+            return ""  # pauses and anything else: Enter
+
+        io = FakeIO(cfg=cfg, respond=respond)
+        try:
+            results = run_arena(cfg, io, random.Random(seed * 7919 + k), pick_loadout=pick_loadout)
+        except Exception:  # an eval must report every crash, whatever its type
+            crashes.append(f"session {k}:\n{traceback.format_exc(limit=5)}")
+            continue
+        fights += len(results)
+        if len(results) != fights_wanted:
+            bad_results.append(f"session {k}: wanted {fights_wanted} fights, got {len(results)}")
+        for r in results:
+            if r not in outcomes:
+                bad_results.append(f"session {k}: unknown result {r!r}")
+            else:
+                outcomes[r] += 1
+    rep.add("no crash", not crashes, f"{len(crashes)} of {n} sessions crashed"
+            + (f"; first:\n```\n{crashes[0]}\n```" if crashes else ""))
+    rep.add("every fight ends as win / dead / fled, and 'fight again' is honoured", not bad_results,
+            f"{len(bad_results)} problems" + (": " + "; ".join(bad_results[:5]) if bad_results else ""))
+    rep.section(f"{n} sessions, {fights} fights (preset loadout in half, own pick in half; random keys incl. "
+                f"flee, Enter and invalid ones): " + ", ".join(f"{k} {v}" for k, v in outcomes.items()))
     return rep
 
 
@@ -404,13 +439,13 @@ SCENARIOS: dict[str, Callable[[dict, int, int], Report]] = {
     "invariants_fuzz": sc_invariants_fuzz,
     "determinism": sc_determinism,
     "stalemates": sc_stalemates,
-    "dungeon_runs": sc_dungeon_runs,
+    "arena_sessions": sc_arena_sessions,
     "balance_weapons": sc_balance_weapons,
     "balance_options": sc_balance_options,
     "status_frequency": sc_status_frequency,
 }
 #: samples per cell: (full, quick)
-SAMPLES = {"invariants_fuzz": (6, 1), "determinism": (10, 2), "stalemates": (60, 4), "dungeon_runs": (150, 4),
+SAMPLES = {"invariants_fuzz": (6, 1), "determinism": (10, 2), "stalemates": (60, 4), "arena_sessions": (300, 6),
            "balance_weapons": (150, 6), "balance_options": (80, 4), "status_frequency": (60, 4)}
 
 
