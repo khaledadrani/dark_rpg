@@ -3,7 +3,7 @@
 Orientation snapshot for agents/humans. Conventions → [AGENTS.md](AGENTS.md). Player-facing docs → [README.md](README.md). Counts that rot (tests, events, enemies) are deliberately not hard-coded here — run the commands below.
 
 ## Overview
-Terminal turn-based dungeon-crawl RPG, pure Python (stdlib only at runtime). 10 floors, scaled enemies with special abilities, rarity-based gear, consumables, plugin room events, a re-scaled final boss. Two swappable combat modes: **stamina** (simultaneous resolution, intent revealed first, stamina economy) and **posture** (intent revealed first; deflect/break mechanics). A third, **arms** (prototype), is stamina rules plus equipment-driven skill slots (weapons, shields, staff spells); see [docs/CONTENT_DESIGN.md](docs/CONTENT_DESIGN.md). Design drafts for further modes: [docs/PLAN_WANDERER.md](docs/PLAN_WANDERER.md).
+Terminal turn-based dungeon-crawl RPG, pure Python (stdlib only at runtime). 10 floors, plugin room events, a final boss. **The default combat is `arms`** (since 2026-12-08, [docs/PLAN_INTEGRATION.md](docs/PLAN_INTEGRATION.md)): attributes and loadouts for both fighters, composable moves with effects and ranks (slash, thrust, blunt, bleed, burn ...), flat guard absorption paid in stamina, parry / evade / bash / guard counter, guard broken and stagger, feints, ranged ammo, carry-capped items; level-ups give attribute points; loot is weapons, shields and consumables. The same combat runs in the arena (`dark-rpg --prototype`). Classic modes **stamina** and **posture** stay selectable (`--combat-mode`). Designs: [docs/DEFENSE_DESIGN.md](docs/DEFENSE_DESIGN.md), [docs/CONTENT_DESIGN.md](docs/CONTENT_DESIGN.md), further modes [docs/PLAN_WANDERER.md](docs/PLAN_WANDERER.md).
 
 **Long-term goal:** explore a deflection-centric combat system (Sekiro × Dark Souls, turn-based first) and learn the limits of terminal games. See "Deflection" in AGENTS.md.
 
@@ -14,9 +14,11 @@ Terminal turn-based dungeon-crawl RPG, pure Python (stdlib only at runtime). 10 
 
 ## Structure
 ```
-src/dark_rpg/   app.py (Game loop) · combat/ (base, stamina, posture) · world/ (enemies, rooms, events/*)
-                entities.py · status.py · gear.py · io.py (GameIO, timed input) · ui.py · art.py
-                config.py · paths.py · save.py · registry.py · testing.py (FakeIO, StubRng, policies)
+src/dark_rpg/   app.py (Game loop) · world/ (enemies, rooms, events/*) · arena.py (the prototype)
+                combat/ base.py (CombatMode + dungeon hooks) · charts.py (statecharts) · stamina · posture
+                combat/arms/ content.py (loadouts, effects) · mode.py (pipeline, menu, HUD) · dungeon.py (hooks) · sim.py
+                fsm.py (statechart engine) · runlog.py · entities.py · status.py · io.py · ui.py · art.py
+                config.py · paths.py · save.py (version 2) · registry.py · testing.py (FakeIO, StubRng, policies)
 config.json     all tuning; src/dark_rpg/config.json is a symlink to it (wheel ships it)
 tests/          headless pytest + e2e
 scripts/        simulate.py (balance) · playthrough.py (transcripts → logs/, gitignored *.log)
@@ -42,6 +44,8 @@ CI (`.github/workflows/ci.yml`): lint job (ruff + mypy) and test job (pytest, 50
 
 ## Key architecture
 - **Plugins**: `PluginRegistry`; `@register_combat_mode` (`CombatMode` strategy, chosen by `game.combat_mode`), `@register_event` (`RoomEvent`, dispatched by `room_weights`).
+- **Dungeon hooks**: the dungeon asks the combat mode for its starting player, level-ups, enemy pick, boss, loot, shop, ambush and status lines (`CombatMode` in `combat/base.py`; the defaults ARE the classic dungeon). No `if mode == ...`.
+- **Statecharts govern combat** (`fsm.py`, `combat/charts.py`): a strict turn chart and a per-fighter condition chart (stance / mind / body / opening); preview `docs/state_machine.html`.
 - **Headless by design**: all I/O via `GameIO`, all randomness via injected `random.Random` ⇒ deterministic, simulatable.
 - **Gear replaces per slot** (never stacks) to cap late-game power.
 - **Status effects** shared by both modes (`tick_statuses`); **enemy abilities** data-driven (`crit_amplify`, `apply_post_hit`).
@@ -50,7 +54,7 @@ CI (`.github/workflows/ci.yml`): lint job (ruff + mypy) and test job (pytest, 50
 - **Turn timer**: `io.timed_input` (thread around `input()`); Enter-based, not suited to real-time play.
 
 ## Balance baseline (smart policy, `simulate.py`)
-≈ 35% win (stamina) / ≈ 77% (posture). Re-measure after any combat/config change.
+≈ 35% win (stamina) / ≈ 77% (posture) / ≈ 41% (arms, the default; tuned 2026-12-08 with `arms.dungeon` knobs). Re-measure after any combat/config change; `make eval` checks all three (`tests/eval_tests/`).
 
 ## Open questions / next
 - Deflection mode design (third `CombatMode`; may require multi-phase `resolve`).

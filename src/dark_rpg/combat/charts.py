@@ -97,8 +97,11 @@ def turn_chart() -> Region:
 
 STANCE_DOC = {
     "READY": "Can do anything its stamina allows.",
-    "EXHAUSTED": "Stamina hit 0: weak block only this turn, then stamina back to 75%.",
-    "STAGGERED": "Shocked: cannot act at all (2 turns).",
+    "EXHAUSTED": "Its own actions spent its stamina to 0: weak block only this turn, then stamina back to 75%.",
+    "STAGGERED": "Cannot act; hits on it always land and the first one is a critical (shock: 2 turns; "
+                 "stamina driven to 0 by enemy hits while not guarding: 1 turn).",
+    "GUARD_BROKEN": "Stamina hit 0 while guarding: cannot guard, hits always land; +3 stamina a turn; "
+                    "ends after 3 turns or on a successful parry or evade.",
 }
 MIND_DOC = {
     "CLEAR": "Chooses its own action.",
@@ -108,25 +111,33 @@ BODY_DOC = {
     "NORMAL": "No limits.",
     "FROZEN": "No heavy attacks; blunt or heavy hits on it deal x1.5 (2 turns).",
 }
+OPENING_DOC = {
+    "NONE": "No opening.",
+    "COUNTER_READY": "After a stable guard or a deflect: next turn only, Guard counter is in the menu "
+                     "(certain hit, x1.5, stamina damage).",
+}
 
-
-def _still_out_of_stamina(entity: Any) -> bool:
-    return bool(entity.exhausted)
+#: the event that carries a move INTO a stance (one name per target keeps the chart readable)
+_STANCE_EVENT = {"READY": "recovered", "EXHAUSTED": "stamina_out", "STAGGERED": "staggered",
+                 "GUARD_BROKEN": "guard_broken"}
+_STANCE_NOTE = {
+    "recovered": "recovery turn over, stagger or guard break worn off",
+    "stamina_out": "its own actions spent its stamina to 0",
+    "staggered": "shock bar fills, or enemy stamina damage takes it to 0 while not guarding",
+    "guard_broken": "stamina reaches 0 while guarding",
+}
 
 
 def condition_chart() -> Chart:
-    """A fresh condition chart for one fighter (lenient parallel regions)."""
-    stance = Region(
-        name="stance", states=list(STANCE_DOC), initial="READY", doc=STANCE_DOC, strict=False,
-        transitions=[
-            T("READY", "stamina_out", "EXHAUSTED", note="stamina reaches 0"),
-            T("EXHAUSTED", "recovered", "READY", note="end of the recovery turn"),
-            T("READY", "shocked", "STAGGERED", note="shock bar fills"),
-            T("EXHAUSTED", "shocked", "STAGGERED", note="shock bar fills"),
-            T("STAGGERED", "shock_over", "EXHAUSTED", _still_out_of_stamina, "still at 0 stamina"),
-            T("STAGGERED", "shock_over", "READY", note="shock wears off"),
-        ],
-    )
+    """A fresh condition chart for one fighter (lenient parallel regions).
+
+    The stance region declares every move between its four states, each
+    carried by the event named after the state it enters; the fighter's data
+    (stamina, countdowns) picks which one happens (sync_condition)."""
+    stance_moves = [T(src, _STANCE_EVENT[dst], dst, note=_STANCE_NOTE[_STANCE_EVENT[dst]])
+                    for src in STANCE_DOC for dst in STANCE_DOC if src != dst]
+    stance = Region(name="stance", states=list(STANCE_DOC), initial="READY", doc=STANCE_DOC,
+                    strict=False, transitions=stance_moves)
     mind = Region(
         name="mind", states=list(MIND_DOC), initial="CLEAR", doc=MIND_DOC, strict=False,
         transitions=[
@@ -141,30 +152,48 @@ def condition_chart() -> Chart:
             T("FROZEN", "thawed", "NORMAL", note="freeze wears off"),
         ],
     )
-    return Chart("condition", [stance, mind, body])
+    opening = Region(
+        name="opening", states=list(OPENING_DOC), initial="NONE", doc=OPENING_DOC, strict=False,
+        transitions=[
+            T("NONE", "opened", "COUNTER_READY", note="a stable guard or a deflect"),
+            T("COUNTER_READY", "closed", "NONE", note="the counter was used, or the turn passed"),
+        ],
+    )
+    return Chart("condition", [stance, mind, body, opening])
 
 
-#: (region, from, to) -> the event that must carry that move
 _SYNC_EVENT = {
-    ("stance", "READY", "EXHAUSTED"): "stamina_out",
-    ("stance", "EXHAUSTED", "READY"): "recovered",
-    ("stance", "READY", "STAGGERED"): "shocked",
-    ("stance", "EXHAUSTED", "STAGGERED"): "shocked",
-    ("stance", "STAGGERED", "READY"): "shock_over",
-    ("stance", "STAGGERED", "EXHAUSTED"): "shock_over",
     ("mind", "CLEAR", "FRENZIED"): "frenzied",
     ("mind", "FRENZIED", "CLEAR"): "frenzy_over",
     ("body", "NORMAL", "FROZEN"): "frozen",
     ("body", "FROZEN", "NORMAL"): "thawed",
+    ("opening", "NONE", "COUNTER_READY"): "opened",
+    ("opening", "COUNTER_READY", "NONE"): "closed",
 }
 
 
+def _sync_event(region: str, current: str, target: str) -> Optional[str]:
+    if region == "stance":
+        return _STANCE_EVENT.get(target)
+    return _SYNC_EVENT.get((region, current, target))
+
+
 def wanted_condition(entity: Any, control: Dict[str, int]) -> Dict[str, str]:
-    """What the fighter's data says its condition is."""
+    """What the fighter's data says its condition is (stance priority:
+    staggered, then guard broken, then exhausted)."""
+    if control.get("shock") or control.get("stagger"):
+        stance = "STAGGERED"
+    elif control.get("guard_broken"):
+        stance = "GUARD_BROKEN"
+    elif entity.exhausted:
+        stance = "EXHAUSTED"
+    else:
+        stance = "READY"
     return {
-        "stance": "STAGGERED" if control.get("shock") else "EXHAUSTED" if entity.exhausted else "READY",
+        "stance": stance,
         "mind": "FRENZIED" if control.get("frenzy") else "CLEAR",
         "body": "FROZEN" if control.get("freeze") else "NORMAL",
+        "opening": "COUNTER_READY" if control.get("counter") else "NONE",
     }
 
 
@@ -177,7 +206,7 @@ def sync_condition(chart: Chart, entity: Any, control: Dict[str, int]) -> List[s
         current = chart[region].state
         if current == target:
             continue
-        event = _SYNC_EVENT.get((region, current, target))
+        event = _sync_event(region, current, target)
         if event is None or not chart[region].send(event, entity) or chart[region].state != target:
             raise InvalidTransition(
                 f"{entity.name}: {region} cannot go from {current} to {target} (no rule)")
@@ -189,12 +218,16 @@ def sync_condition(chart: Chart, entity: Any, control: Dict[str, int]) -> List[s
 #  What a condition allows
 # ─────────────────────────────────────────────────────────────────────────
 
+GUARDS = ("guard", "parry")  # actions a guard break takes away (evade stays: it is the way out)
+
 #: in priority order: the first rule that applies decides; FROZEN then limits what is left
 CAPABILITY: List[Tuple[str, str, str]] = [
-    ("stance", "STAGGERED", "cannot act: forced weak block"),
+    ("stance", "STAGGERED", "cannot act"),
     ("stance", "EXHAUSTED", "weak block only"),
+    ("stance", "GUARD_BROKEN", "cannot guard (guard becomes no defence); parry and evade still allowed"),
     ("mind", "FRENZIED", "acts at random: a random weapon action or guard"),
     ("body", "FROZEN", "no heavy attack: a heavy becomes a normal one"),
+    ("opening", "COUNTER_READY", "adds Guard counter to the menu"),
 ]
 
 
@@ -203,12 +236,16 @@ def constrain(cond: Dict[str, str], wanted: str, *, frenzy_pick: Callable[[], st
     """The action a fighter in *cond* really takes when it wanted *wanted*.
     Returns ``(action, reason)``; reason is None when nothing changed."""
     if cond["stance"] == "STAGGERED":
-        return "weak_block", "staggered"
+        return "staggered", "staggered"
     if cond["stance"] == "EXHAUSTED":
         return "weak_block", "exhausted"
     action, reason = wanted, None
     if cond["mind"] == "FRENZIED":
         action, reason = frenzy_pick(), "frenzied"
+    if cond["stance"] == "GUARD_BROKEN" and action == "guard":
+        return "open", "guard_broken"
+    if cond.get("opening") != "COUNTER_READY" and action == "counter":
+        return "open", "no_opening"
     if cond["body"] == "FROZEN" and action == "heavy" and heavy_fallback:
         return heavy_fallback, "frozen"
     return action, reason
@@ -218,13 +255,5 @@ def constrain(cond: Dict[str, str], wanted: str, *, frenzy_pick: Callable[[], st
 #  Designed but not built (shown dashed in the preview, never in the charts)
 # ─────────────────────────────────────────────────────────────────────────
 
-PLANNED: Dict[str, List[Tuple[str, str, str, str]]] = {
-    "stance": [
-        ("READY", "guard_broken", "GUARD_BROKEN", "stamina damage takes a guarding fighter to 0 (4g)"),
-        ("GUARD_BROKEN", "parried / evaded", "READY", "a successful parry, or an evade you can afford (4g)"),
-        ("GUARD_BROKEN", "3 turns pass", "READY", "time-out, proposed (4g open point 2)"),
-    ],
-}
-PLANNED_DOC = {
-    "GUARD_BROKEN": "Planned: cannot guard; attacks on it always hit. Escape by parry or evade (4g).",
-}
+PLANNED: Dict[str, List[Tuple[str, str, str, str]]] = {}
+PLANNED_DOC: Dict[str, str] = {}

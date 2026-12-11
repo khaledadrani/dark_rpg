@@ -66,14 +66,15 @@ TURN_ROUTES: Dict[Tuple[str, str, str], List[Tuple[float, float]]] = {
     ("FIGHT", "check", "VICTORY"): [(425, 380)],
 }
 
-COND_LANES = [("stance", 190), ("mind", 86), ("body", 86)]
+COND_LANES = [("stance", 200), ("mind", 86), ("body", 86), ("opening", 86)]
 COND_BOXES: Dict[str, Dict[str, Box]] = {
     # boxes start 26 below the lane top: room for the YOU / FOE chips above them.
-    # planned states sit apart; their rules are listed in the "Designed, not built" table, not drawn
-    "stance": {"READY": (30, 26, 120, 44), "EXHAUSTED": (450, 26, 130, 44),
-               "STAGGERED": (240, 138, 130, 44), "GUARD_BROKEN": (470, 138, 190, 44)},
+    # stance: four corners, every move between them is a declared rule
+    "stance": {"READY": (30, 26, 130, 44), "EXHAUSTED": (480, 26, 140, 44),
+               "STAGGERED": (30, 146, 130, 44), "GUARD_BROKEN": (480, 146, 160, 44)},
     "mind": {"CLEAR": (30, 26, 120, 44), "FRENZIED": (420, 26, 130, 44)},
     "body": {"NORMAL": (30, 26, 120, 44), "FROZEN": (420, 26, 130, 44)},
+    "opening": {"NONE": (30, 26, 120, 44), "COUNTER_READY": (420, 26, 170, 44)},
 }
 COND_W = 680
 
@@ -283,7 +284,7 @@ def pick_showcase(cfg: Dict[str, Any], seed: Optional[int]) -> Dict[str, Any]:
         return record_duel(cfg, seed, *args)
     for s in range(200):
         d = record_duel(cfg, s, *args)
-        if d["outcome"] == "VICTORY" and any(st["event"] == "shocked" for st in d["steps"]):
+        if d["outcome"] == "VICTORY" and any(st["chart"] == "foe" and st["event"] == "staggered" for st in d["steps"]):
             return d
     return record_duel(cfg, 0, *args)
 

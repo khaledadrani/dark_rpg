@@ -47,6 +47,11 @@ def be(name: str) -> str:
     return "are" if name == "You" else "is"
 
 
+def pos(name: str) -> str:
+    """Possessive: 'Your' for "You", "Orc's" otherwise (found live 2026-12-08: "You's Bash")."""
+    return "Your" if name == "You" else f"{name}'s"
+
+
 def s(name: str) -> str:
     """Third-person verb ending: '' for "You" ("You bleed"), 's' otherwise ("Hollow bleeds")."""
     return "" if name == "You" else "s"

@@ -21,9 +21,8 @@ class VaultEvent(RoomEvent):
 
         # 25% chance the vault is guarded by a (floor-appropriate) enemy.
         if rng.randint(1, 100) <= 25:
-            from dark_rpg.world.enemies import pick_enemy_for_floor
             io.slow_out("  But it's guarded! Someone is waiting inside...")
-            template = pick_enemy_for_floor(game.cfg, player.floor, rng)
+            template = game.combat_mode.pick_enemy(game.cfg, player.floor, rng)
             result = game.run_combat(player, template, player.floor, room_num=room_num)
             if result == "dead":
                 game.stats.deaths += 1

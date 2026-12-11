@@ -164,9 +164,9 @@ def test_shock_staggers_and_wearing_off_returns_to_exhausted_if_still_out_of_sta
     add_buildup(foe, "shock", 100, cfg, [])
     foe.exhausted = True
     st = foe.arms
-    assert sync_condition(st.cond, foe, st.control) == ["shocked"]
+    assert sync_condition(st.cond, foe, st.control) == ["staggered"]  # events are named after the stance entered
     st.control.clear()
-    assert sync_condition(st.cond, foe, st.control) == ["shock_over"]
+    assert sync_condition(st.cond, foe, st.control) == ["stamina_out"]
     assert st.cond.state["stance"] == "EXHAUSTED"
 
 
@@ -176,7 +176,7 @@ def test_regions_run_in_parallel_frozen_and_staggered_at_once(cfg):
     add_buildup(foe, "freeze", 100, cfg, [])
     st = foe.arms
     sync_condition(st.cond, foe, st.control)
-    assert st.cond.state == {"stance": "STAGGERED", "mind": "CLEAR", "body": "FROZEN"}
+    assert st.cond.state == {"stance": "STAGGERED", "mind": "CLEAR", "body": "FROZEN", "opening": "NONE"}
 
 
 def test_a_data_change_without_a_rule_raises():
@@ -195,7 +195,7 @@ def test_constrain_follows_the_capability_priority():
     base = {"stance": "READY", "mind": "CLEAR", "body": "NORMAL"}
     assert constrain(base, "heavy", frenzy_pick=pick, heavy_fallback="light") == ("heavy", None)
     assert constrain({**base, "stance": "STAGGERED", "mind": "FRENZIED"}, "heavy",
-                     frenzy_pick=pick, heavy_fallback="light") == ("weak_block", "staggered")
+                     frenzy_pick=pick, heavy_fallback="light") == ("staggered", "staggered")
     assert constrain({**base, "stance": "EXHAUSTED", "mind": "FRENZIED"}, "heavy",
                      frenzy_pick=pick, heavy_fallback="light") == ("weak_block", "exhausted")
     assert constrain({**base, "mind": "FRENZIED"}, "guard", frenzy_pick=pick, heavy_fallback="light") == ("art", "frenzied")
@@ -207,8 +207,9 @@ def test_every_condition_state_is_reachable_and_planned_states_are_not_in_the_ch
     for region in chart.regions:
         targets = {t.target for t in region.transitions} | {region.initial}
         assert targets == set(region.states), region.name
-    assert "GUARD_BROKEN" not in chart["stance"].states  # designed only (4g): preview shows it dashed
-    assert PLANNED["stance"]
+    assert "GUARD_BROKEN" in chart["stance"].states       # built 2026-12-08 (was designed only)
+    assert chart["opening"].states == ["NONE", "COUNTER_READY"]
+    assert PLANNED == {}
 
 
 def test_an_exhausted_enemy_does_not_telegraph_an_attack(cfg):

@@ -14,9 +14,11 @@ from dark_rpg.combat.base import CombatMode
 from dark_rpg.entities import Entity
 
 
-def pick_enemy_for_floor(cfg: Dict[str, Any], floor: int, rng: random.Random) -> Dict[str, Any]:
-    """Weight the enemy pool toward tougher enemies as the floor rises."""
-    enemies = cfg["enemies"]
+def pick_enemy_for_floor(cfg: Dict[str, Any], floor: int, rng: random.Random,
+                         pool: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Weight the enemy pool toward tougher enemies as the floor rises.
+    *pool* is the combat mode's roster (``CombatMode.enemy_pool``), weakest first."""
+    enemies = pool if pool is not None else cfg["enemies"]
     max_idx = min((floor + 1) // 2, len(enemies) - 1)
     idx = rng.randint(max(0, max_idx - 1), max_idx)
     return enemies[idx]
@@ -57,7 +59,7 @@ def make_combatant(
     enemy = Entity(
         name=template["name"],
         hp=int(template["hp"] * scale),
-        atk=int(template["atk"] * scale),
+        atk=int(template.get("atk", 0) * scale),  # arms enemies hit with their weapon instead
         defense=int(template["defense"] * scale),
         stamina=mode.max_stamina(),
     )
@@ -65,4 +67,5 @@ def make_combatant(
     enemy.gold = template["gold"]  # normalized to a (min, max) tuple by load_config
     # the raw template drives special abilities (lifesteal/drain/crit/revive)
     enemy.template = template
+    enemy.scale = scale  # type: ignore[attr-defined]  # arms: floor scaling of the weapon's power
     return enemy

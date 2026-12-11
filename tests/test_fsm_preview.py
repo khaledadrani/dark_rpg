@@ -59,7 +59,7 @@ def test_recorded_duel_replays_through_the_charts(page):
     assert duel["outcome"] in ("VICTORY", "DEATH")
     assert duel["steps"][0]["event"] == "start"
     assert duel["steps"][-1]["to"] == duel["outcome"]
-    assert any(s["chart"] == "foe" and s["event"] == "shocked" for s in duel["steps"])
+    assert any(s["chart"] == "foe" and s["event"] == "staggered" for s in duel["steps"])
     assert len(duel["turns"]) >= 1
 
 

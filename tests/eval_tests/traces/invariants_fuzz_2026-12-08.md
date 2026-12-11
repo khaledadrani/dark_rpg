@@ -1,6 +1,6 @@
 # invariants_fuzz: No crash, no stat out of range, no chart violation, under a random player
 
-Run 2026-12-08T18:30:35 · samples per cell 6 · seed 0 · config sha256 a88a8c5bd819 · overall **PASS**
+Run 2026-12-08T20:14:28 · samples per cell 6 · seed 0 · config sha256 fa32dce5faa6 · overall **PASS**
 
 | check | verdict | detail |
 |---|---|---|

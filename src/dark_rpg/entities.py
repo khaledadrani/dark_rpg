@@ -170,7 +170,12 @@ class Player(Entity):
         "name", "hp", "max_hp", "atk", "defense", "stamina", "max_sta",
         "exhausted", "broken", "xp", "level", "gold", "food", "combo",
         "scars", "floor", "has_key", "gear", "accessories", "consumables",
+        "attrs", "kit", "points", "save_version",
     }
+    #: bumped when the save shape changes; a save without it (or older) is refused
+    #: and the game starts fresh (AGENTS.md: saves degrade, never crash).
+    #: 2 = arms integration (attributes, kit), 2026-12-08.
+    SAVE_VERSION = 2
 
     def __init__(self, name: str, cfg: Dict[str, Any]) -> None:
         p = cfg["player"]
@@ -193,6 +198,12 @@ class Player(Entity):
         self.consumables: Dict[str, int] = {}
         # tuning knobs (kept off the save file via to_dict)
         self._game_cfg = cfg["game"]
+        # arms combat (set by the mode's prepare_player): the six attributes,
+        # the equipped kit {weapon, offhand, infusion, rarity, plus}, unspent points
+        self.attrs: Dict[str, int] = {}
+        self.kit: Dict[str, Any] = {}
+        self.points = 0
+        self.save_version = self.SAVE_VERSION
 
     # ── equipment / effective stats ─────────────────────────────────────
     @property
@@ -327,6 +338,8 @@ class Player(Entity):
         missing = cls.SAVE_KEYS - set(data)
         if missing:
             raise ValueError(f"save file missing keys: {sorted(missing)}")
+        if data.get("save_version") != cls.SAVE_VERSION:
+            raise ValueError(f"save version {data.get('save_version')} is not {cls.SAVE_VERSION}")
         player = cls(data["name"], cfg)
         statuses = data.pop("statuses", []) or []
         for key, value in data.items():

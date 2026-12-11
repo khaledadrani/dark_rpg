@@ -110,6 +110,88 @@ class CombatMode(ABC):
         """Consequence of a failed flee (mode-specific resource penalty)."""
         return []
 
+    # ── dungeon hooks ───────────────────────────────────────────────────
+    # The dungeon asks the combat mode for what used to be hard-coded, so a
+    # mode can bring its own player, loot, shop and enemies without the core
+    # learning about it (no `if mode == ...`; docs/PLAN_INTEGRATION.md).
+    # The defaults below ARE the classic dungeon: stamina / posture use them.
+
+    def prepare_player(self, player: "Player", game: Any) -> None:
+        """Called once for a new character."""
+
+    def level_up(self, player: "Player", game: Any) -> List[str]:
+        """Apply pending level-ups after a win; returns the lines to show."""
+        return player.try_level_up()
+
+    def enemy_pool(self, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Enemy templates, weakest first (picked by floor)."""
+        return list(cfg["enemies"])
+
+    def boss_template(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        return dict(cfg["boss"])
+
+    def pick_enemy(self, cfg: Dict[str, Any], floor: int, rng: random.Random) -> Dict[str, Any]:
+        """The enemy for a room on *floor* (classic rule: see world/enemies.py)."""
+        from dark_rpg.world.enemies import pick_enemy_for_floor
+        return pick_enemy_for_floor(cfg, floor, rng, self.enemy_pool(cfg))
+
+    def public_intent(self, action: str) -> str:
+        """What the player is told the enemy will do (a mode with feints may lie)."""
+        return action
+
+    def policy_state(self, player: Entity, enemy: Entity) -> Dict[str, Any]:
+        """Extra prompt state for headless players (tests, simulations)."""
+        return {}
+
+    def ambush_strike(self, template: Dict[str, Any], player: Entity, rng: random.Random) -> int:
+        """Damage of an ambusher's free opening blow."""
+        return max(1, int(template["atk"] * 0.6) - player.defense)
+
+    def status_lines(self, player: "Player", floor_count: int) -> List[str]:
+        return player.status(floor_count)
+
+    def grant_loot(self, game: Any, player: "Player") -> None:
+        """A loot room: one item from ``config.loot_table`` (classic gear)."""
+        item = game.rng.choice(game.cfg["loot_table"])
+        io = game.io
+        if item.get("slot"):
+            old = getattr(player, item["stat"], 0)
+            player.equip(item)
+            io.slow_out(f"  You find a {item['name']}! Equipped "
+                        f"{item['stat'].upper()} {old} → {getattr(player, item['stat'])}.")
+        elif item.get("stat") in ("burn", "poison"):
+            player.add_consumable(item["stat"] if item["stat"] == "poison" else "oil", item["bonus"])
+            io.slow_out(f"  You find a {item['name']}! It's tucked into your pouch for later use in combat.")
+        else:
+            old = getattr(player, item["stat"], 0)
+            setattr(player, item["stat"], old + item["bonus"])
+            io.slow_out(f"  You find a {item['name']}! {item['stat'].upper()} +{item['bonus']} "
+                        f"({old} → {old + item['bonus']})")
+
+    def shop_items(self, cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return list(cfg["shop"])
+
+    def shop_state(self, player: "Player") -> Dict[str, Any]:
+        return {}
+
+    def buy(self, game: Any, player: "Player", item: Dict[str, Any]) -> None:
+        """Hand over a paid-for shop item (gold already taken)."""
+        io = game.io
+        if item.get("kind") == "consume":
+            player.add_consumable(item["item"])
+            io.slow_out(f"  {item['label']} acquired. {item['desc']}.")
+        else:
+            stat = item["stat"]
+            old = getattr(player, stat)
+            setattr(player, stat, old + item["bonus"])
+            io.slow_out(f"  {item['label']} acquired. {stat.upper()} {old} → {old + item['bonus']}.")
+
+    def can_buy(self, player: "Player", item: Dict[str, Any]) -> Optional[str]:
+        """A reason the purchase makes no sense (shown, no gold taken), or None."""
+        if item.get("kind") == "consume" and item.get("item") == "potion" and player.hp >= player.max_hp:
+            return "You're already at full health. The merchant pockets nothing."
+        return None
+
     def _use_item(self, player: Entity, enemy: Entity, rng) -> List[str]:
         """Shared "use a consumable" action.
 

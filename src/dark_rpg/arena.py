@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from dark_rpg.app import Game
-from dark_rpg.combat.arms import NOT_INFUSABLE, build_weapon, make_player
+from dark_rpg.combat.arms import NOT_INFUSABLE, build_weapon, kit_loadout, make_player
 from dark_rpg.config import ConfigError, load_config
 from dark_rpg.io import GameIO, Prompt
 from dark_rpg.paths import resolve_config_path
@@ -66,27 +66,30 @@ def run_arena(cfg: Dict[str, Any], io: GameIO, rng: random.Random, *, weapon: Op
         io.out("\n  Using the preset loadout (pass --pick to choose another).")
 
     while True:
-        wid = weapon or pick(io, "Main hand", list(arms["weapons"]), [
-            f"{w['name']:<17} {w['family']:<9} power {w['power']}" + ("  (two-handed)" if w.get("two_handed") else "")
-            for w in arms["weapons"].values()])
+        usable = {k: w for k, w in arms["weapons"].items() if not w.get("monster")}
+        wid = weapon or pick(io, "Main hand", list(usable), [
+            f"{w['name']:<17} {w['family']:<9} attack {w['atk']}" + ("  (two-handed)" if w.get("two_handed") else "")
+            for w in usable.values()])
         oid = None if offhand == "none" else offhand
         if offhand is None and not build_weapon(cfg, wid)["two_handed"]:
-            pool = {**arms["shields"], **arms["talismans"]}
+            pool = {k: v for k, v in {**arms["shields"], **arms["talismans"]}.items() if not v.get("monster")}
             oid = pick(io, "Off-hand", ["none", *pool], ["Nothing", *(p["name"] for p in pool.values())])
             oid = None if oid == "none" else oid
         iid = None if infusion == "none" else infusion
         if infusion is None and build_weapon(cfg, wid)["family"] not in NOT_INFUSABLE and arms.get("infusions"):
             infs = arms["infusions"]
             iid = pick(io, "Infusion", ["none", *infs], ["None (standard)", *(
-                f"{i['name']:<10} " + (f"{i['type']} damage" if "type" in i else
-                                       f"{i['scale_to']} scaling" if "scale_to" in i else "adds bleed")
+                f"{i['name']:<10} " + (f"{i['label']} damage" if "label" in i else
+                                       f"{i['scale_to']} scaling" if "scale_to" in i else
+                                       "adds " + ", ".join(e.split('+')[0] for e in i.get("add", [])))
                 for i in infs.values())])
             iid = None if iid == "none" else iid
         eid = enemy or pick(io, "Enemy", list(arms["enemies"]), [
-            f"{e['name']:<22} HP {e['hp']:<4} ATK {e['atk']:<3} DEF {e['defense']}" for e in arms["enemies"].values()])
+            f"{e['name']:<22} HP {e['hp']:<4} DEF {e['defense']:<3} "
+            f"{arms['weapons'][e['loadout']['weapon']]['name']}" for e in arms["enemies"].values()])
 
         player = make_player(cfg, wid, oid, potions=potions, infusion=iid)
-        lo = player.arms.loadout
+        lo = kit_loadout(cfg, player.kit, player.attrs)
         io.out(f"\n  You carry: {lo.weapon['name']}" + (f" + {lo.offhand['name']}" if lo.offhand else "")
                + f"   HP {player.max_hp}   stats {lo.stats}   potions {potions}")
         game._log("arena_fight", weapon=wid, offhand=oid, enemy=eid, stats=lo.stats)

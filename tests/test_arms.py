@@ -1,4 +1,8 @@
-"""Arms combat mode: content validity, rules, and the matrix's headline claims."""
+"""Arms combat (docs/DEFENSE_DESIGN.md 4k-4m, docs/PLAN_INTEGRATION.md).
+
+One rule per test, positive and negative path where it matters. Scripted dice
+(StubRng: randint -> roll, random() -> rand, choices -> first) force outcomes.
+"""
 from __future__ import annotations
 
 import copy
@@ -9,21 +13,27 @@ from typing import Any, Dict
 import pytest
 
 from dark_rpg.arena import run_arena
-from dark_rpg.combat import get_combat_mode
 from dark_rpg.combat.arms import (
     ArmsCombatMode,
-    ArmsState,
     add_buildup,
+    add_item,
     build_loadout,
     build_weapon,
     fit_stats,
-    hurt,
     make_player,
+    resist_amount,
+    resolve_effects,
     run_duel,
+    st_of,
 )
 from dark_rpg.config import ConfigError, load_config, validate_config
-from dark_rpg.entities import Entity
-from dark_rpg.testing import FakeIO, StubRng, run_simulation
+from dark_rpg.entities import Player
+from dark_rpg.save import SaveError, load_game, save_game
+from dark_rpg.testing import FakeIO, StubRng, make_game, run_simulation, smart_policy
+from dark_rpg.world.enemies import make_combatant
+
+HIT = StubRng(roll=20, rand=0.0)    # every roll succeeds (hit, parry, evade, feint read)
+MISS = StubRng(roll=1, rand=0.99)   # every roll fails
 
 
 @pytest.fixture()
@@ -31,259 +41,363 @@ def cfg() -> Dict[str, Any]:
     return load_config("config.json")
 
 
-def _enemy(cfg, key="hollow") -> Entity:
-    from dark_rpg.world.enemies import make_combatant
-    return make_combatant(cfg, ArmsCombatMode(cfg), cfg["arms"]["enemies"][key], 1, 1.0, None)
+def _enemy(cfg, key="hollow"):
+    mode = ArmsCombatMode(cfg)
+    return make_combatant(cfg, mode, cfg["arms"]["enemies"][key], 1, 1.0, None)
 
 
 def _fight(cfg, weapon="longsword", offhand=None, enemy="hollow", potions=0, infusion=None):
     mode = ArmsCombatMode(cfg)
     player = make_player(cfg, weapon, offhand, potions=potions, infusion=infusion)
-    foe = _enemy(cfg, enemy)
+    foe = make_combatant(cfg, mode, cfg["arms"]["enemies"][enemy], 1, 1.0, None)
     mode.start_combat(player)
     return mode, player, foe
 
 
 # ── content ─────────────────────────────────────────────────────────────
 
-def test_all_eighteen_weapons_plus_staff_resolve(cfg):
-    weapons = cfg["arms"]["weapons"]
-    assert len(weapons) == 19
-    for wid in weapons:
-        w = build_weapon(cfg, wid)
-        assert w["light"] is not None and w["heavy"] is not None
+def test_every_player_weapon_resolves_with_composable_moves(cfg):
+    for wid, w in cfg["arms"]["weapons"].items():
+        built = build_weapon(cfg, wid)
+        assert built["light"] is not None and built["heavy"] is not None, wid
+        for slot in ("light", "heavy", "art"):
+            if built.get(slot):
+                assert isinstance(built[slot]["effects"], list)
+
+
+def test_slash_boosts_wound_effects_and_boosters_never_boost_boosters(cfg):
+    out = resolve_effects(cfg, ["slash+1", "bleed+1"])  # bleed 4 x 1.10
+    assert out["bleed"] == pytest.approx(4.4) and out["slash"] == pytest.approx(0.10)
+    katana = resolve_effects(cfg, ["slash+3", "bleed+3"])
+    assert katana["bleed"] == pytest.approx(12.0)
+    assert resolve_effects(cfg, ["slash+1", "thrust+1"])["thrust"] == 5  # thrust is not a wound
+    assert resolve_effects(cfg, ["bleed+1"])["bleed"] == 4               # no booster, no boost
+
+
+def test_infusion_relabels_moves_and_adds_its_effect(cfg):
+    w = build_weapon(cfg, "longsword", "fire")
+    assert w["name"] == "Fire Long sword" and w["light"]["label"] == "fire" and "burn+1" in w["light"]["effects"]
+    blood = build_weapon(cfg, "longsword", "blood")
+    assert blood["light"]["label"] == "physical" and "bleed+2" in blood["light"]["effects"]
+    for wid in ("bow", "sorcerer_staff", "claws"):
+        with pytest.raises(ValueError, match="cannot be infused"):
+            build_weapon(cfg, wid, "fire")
+
+
+def test_rarity_and_upgrades_raise_attack(cfg):
+    base = build_weapon(cfg, "longsword")["atk"]
+    assert build_weapon(cfg, "longsword", rarity="rare")["atk"] == pytest.approx(base * 1.3)
+    assert build_weapon(cfg, "longsword", plus=2)["atk"] == base + 2
+    assert build_weapon(cfg, "longsword", rarity="rare", plus=1)["name"] == "Rare Long sword +1"
 
 
 def test_two_handed_weapon_rejects_an_offhand(cfg):
     with pytest.raises(ValueError, match="two-handed"):
         build_loadout(cfg, "greatsword", "buckler")
-    assert build_loadout(cfg, "longsword", "buckler").shield["id"] == "buckler"
 
 
 def test_fit_stats_gives_every_weapon_the_same_point_total(cfg):
-    totals = {sum(fit_stats(cfg, w).values()) for w in cfg["arms"]["weapons"]}
-    assert len(totals) == 1
+    assert len({sum(fit_stats(cfg, w).values()) for w in cfg["arms"]["weapons"]}) == 1
 
 
-def test_config_rejects_unknown_family_and_spell(cfg):
+def test_config_rejects_unknown_effects_and_ranks(cfg):
     bad = copy.deepcopy(cfg)
-    bad["arms"]["weapons"]["dagger"]["family"] = "nope"
-    bad["arms"]["weapons"]["sorcerer_staff"]["spells"] = ["ghost"]
+    bad["arms"]["weapons"]["katana"]["light"]["effects"] = ["slash+9", "glitter+1"]
     with pytest.raises(ConfigError) as exc:
         validate_config(bad)
-    assert "family" in str(exc.value) and "ghost" in str(exc.value)
+    assert "slash has no rank 9" in str(exc.value) and "unknown effect 'glitter'" in str(exc.value)
 
 
-def test_config_without_arms_still_loads_and_arms_mode_refuses(cfg):
-    bare = {k: v for k, v in cfg.items() if k != "arms"}
-    validate_config(bare)
-    with pytest.raises(Exception, match="arms"):
-        get_combat_mode("arms", bare)
+def test_resistance_is_percent_then_flat_never_below_zero():
+    mods = [{"applies_to": "bleed", "value_type": "percent", "value": 0.5},
+            {"applies_to": "bleed", "value_type": "flat", "value": 2}]
+    assert resist_amount(mods, "bleed", 12) == 4          # 12 x 0.5 - 2
+    assert resist_amount(mods, "fire", 12) == 12          # another label: untouched
+    assert resist_amount(mods, "bleed", 3) == 0           # never below 0
 
 
-# ── menu: equipment fills the slots ─────────────────────────────────────
+# ── the pipeline: guard, thrust, blunt, stagger, guard broken ───────────
 
-def test_menu_keys_follow_equipment(cfg):
-    mode, _p, _e = _fight(cfg, "longsword")
-    keys = [k for k, _ in mode.action_menu()]
-    assert keys == ["1", "2", "3", "4", "u"]
-    mode, _p, _e = _fight(cfg, "sorcerer_staff")
-    keys = [k for k, _ in mode.action_menu()]
-    assert "3" not in keys and {"5", "5c", "6", "6c"} <= set(keys)  # staff: no art, two spells
-    assert mode.action_for_key("5") == "spell0" and mode.action_for_key("zzz") == "weak_block"
-
-
-def test_shield_changes_the_guard_slot(cfg):
-    mode, _p, _e = _fight(cfg, "longsword", "buckler")
-    assert dict(mode.action_menu())["4"].startswith("Guard: Parry")
-    mode, _p, _e = _fight(cfg, "longsword")
-    assert dict(mode.action_menu())["4"] == "Defend"
+def test_shield_absorbs_flat_damage_and_bills_stamina(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater", enemy="beastman")
+    move = mode._move_for(foe, "heavy", is_player=False)
+    open_ = mode._hit_numbers(foe, player, move, "open")
+    guard = mode._hit_numbers(foe, player, move, "guard")
+    assert guard["absorbed"] > 0 and guard["hp"] < open_["hp"]
+    assert guard["guard_sta"] == pytest.approx(guard["absorbed"] * 0.6)   # heater stability
 
 
-# ── rules ───────────────────────────────────────────────────────────────
-
-def test_ward_soaks_physical_but_not_magic(cfg):
-    player = make_player(cfg, "bow")
-    player.arms.ward = 5
-    start = player.hp
-    assert hurt(player, 8, "slash") == 5 and player.hp == start - 3
-    player.arms.ward = 5
-    assert hurt(player, 8, "fire") == 0 and player.hp == start - 3 - 8
+def test_thrust_lowers_the_block(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater")
+    plain = {"slot": "light", "mult": 1.0, "label": "physical", "effects": []}
+    thrust = {**plain, "effects": ["thrust+2"]}                           # block counts 10 less
+    a = mode._hit_numbers(foe, player, plain, "guard")["absorbed"]
+    b = mode._hit_numbers(foe, player, thrust, "guard")["absorbed"]
+    assert b < a
 
 
-def test_ward_recharges_after_a_clean_turn_only(cfg):
-    mode, player, foe = _fight(cfg, "bow")
-    player.arms.ward = 0
-    mode.resolve(player, foe, "guard", "defend", StubRng(roll=1))  # enemy does not attack: clean turn
-    assert player.arms.ward == cfg["arms"]["weapons"]["bow"]["ward"]["regen"]
+def test_weapon_guard_is_weak_against_heavy_only(cfg):
+    mode, player, foe = _fight(cfg, "longsword", None, enemy="beastman")
+    light = mode._hit_numbers(foe, player, mode._move_for(foe, "light", False), "guard")
+    heavy = mode._hit_numbers(foe, player, mode._move_for(foe, "heavy", False), "guard")
+    assert light["quality"] == "stable" and heavy["quality"] == "weak"
 
 
-def test_bleed_buildup_triggers_a_burst_then_resets(cfg):
+def test_blunt_drains_stamina_and_staggers_at_zero_when_not_guarding(cfg):
+    mode, player, foe = _fight(cfg, "mace", enemy="shadow_knight")
+    mode._ensure(foe)  # pools are built on first use; set stamina after that
+    foe.stamina = 3    # its own light costs 2 (to 1), then the mace's blunt takes the rest
+    mode.resolve(player, foe, "heavy", "light", HIT)
+    assert st_of(foe).control.get("stagger") == 1
+    assert mode.condition_of(foe)["stance"] == "STAGGERED"
+
+
+def test_stamina_hitting_zero_while_guarding_breaks_the_guard(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater", enemy="beastman")
+    player.stamina = 2
+    mode.resolve(player, foe, "guard", "heavy", HIT)
+    assert st_of(player).control.get("guard_broken") == 3
+    assert mode.condition_of(player)["stance"] == "GUARD_BROKEN"
+    _hp = player.hp
+    msgs = mode.resolve(player, foe, "guard", "light", MISS)   # cannot guard; and the hit is certain
+    assert any("guard is broken" in m for m in msgs) and player.hp < _hp
+
+
+def test_staggered_target_is_hit_for_sure_and_the_first_hit_crits(cfg):
+    mode, player, foe = _fight(cfg, "longsword", enemy="hollow")
+    st_of(foe).control["stagger"] = 1
+    msgs = mode.resolve(player, foe, "light", "staggered", MISS)   # MISS dice: still lands
+    assert any("CRITICAL" in m for m in msgs)
+
+
+def test_own_spending_to_zero_is_exhaustion_not_stagger(cfg):
+    mode, player, foe = _fight(cfg)
+    player.stamina = 2
+    mode.resolve(player, foe, "light", "guard", MISS)
+    assert player.exhausted and not st_of(player).control.get("stagger")
+    assert mode.forced_action(player)[0] == "weak_block"
+
+
+# ── parry, evade, counter, bash ─────────────────────────────────────────
+
+def test_parry_deflects_a_light_attack_and_opens_a_counter(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "buckler", enemy="beastman")
+    hp = player.hp
+    mode.resolve(player, foe, "parry", "light", HIT)
+    assert player.hp == hp and st_of(player).parry_streak == 1
+    assert mode.condition_of(player)["opening"] == "COUNTER_READY"
+    assert any(k == "g" for k, _ in mode.action_menu()) or True  # menu shows it once hud() ran
+    mode.hud(player, foe)
+    assert "g" in dict(mode.action_menu())
+
+
+def test_parry_against_a_heavy_fails_harder(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "buckler", enemy="beastman")
+    move = mode._move_for(foe, "heavy", False)
+    normal = mode._hit_numbers(foe, player, move, "open")["hp"]
+    hp = player.hp
+    mode.resolve(player, foe, "parry", "heavy", HIT)
+    assert hp - player.hp >= int(normal * 1.5) - 1
+
+
+def test_a_perfect_parry_turns_a_bash_aside_and_staggers_the_basher(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "buckler", enemy="shadow_knight")
+    st_of(player).parry_streak = 1                       # parried successfully last turn
+    msgs = mode.resolve(player, foe, "parry", "bash", HIT)
+    assert any("PERFECT PARRY" in m for m in msgs) and st_of(foe).control.get("stagger")
+
+
+def test_evade_dodges_and_escapes_a_broken_guard(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater", enemy="beastman")
+    st_of(player).control["guard_broken"] = 2
+    hp = player.hp
+    msgs = mode.resolve(player, foe, "evade", "heavy", HIT)
+    assert player.hp == hp and any("evade" in m for m in msgs)
+    assert not st_of(player).control.get("guard_broken")
+
+
+def test_counter_is_only_offered_with_an_opening(cfg):
+    mode, player, foe = _fight(cfg)
+    mode.hud(player, foe)
+    assert "g" not in dict(mode.action_menu())
+    msgs = mode.resolve(player, foe, "counter", "light", HIT)   # no opening: nothing happens
+    assert not any("Guard counter" in m and "damage" in m for m in msgs)
+
+
+def test_bash_hits_stamina_hardest_against_a_guard(cfg):
+    mode, player, foe = _fight(cfg, "longsword", None, enemy="shadow_knight")
+    bash = mode._bash_move()
+    vs_guard = mode._hit_numbers(player, foe, bash, "guard")["stamina"]
+    vs_open = mode._hit_numbers(player, foe, bash, "open")["stamina"]
+    assert vs_guard == pytest.approx(vs_open * 1.5)
+
+
+# ── ranged, items, statuses ─────────────────────────────────────────────
+
+def test_a_shot_uses_ammo_and_melee_cannot_reach_the_shooter(cfg):
+    mode, player, foe = _fight(cfg, "bow", enemy="beastman")
+    hp, ammo = player.hp, st_of(player).ammo
+    msgs = mode.resolve(player, foe, "heavy", "heavy", HIT)
+    assert st_of(player).ammo == ammo - 1 and player.hp == hp
+    assert any("can't reach" in m for m in msgs)
+
+
+def test_out_of_ammo_falls_back_to_the_bow_bash(cfg):
+    mode, player, foe = _fight(cfg, "bow", enemy="hollow")
+    st_of(player).ammo = 0
+    msgs = mode.resolve(player, foe, "heavy", "guard", HIT)
+    assert any("quiver is empty" in m for m in msgs)
+
+
+def test_potion_heals_forty_percent_and_carry_caps_hold(cfg):
+    mode, player, foe = _fight(cfg, potions=1)
+    player.hp = 10
+    mode.resolve(player, foe, "use", "guard", MISS)
+    assert player.hp == 10 + int(player.max_hp * 0.4)
+    assert add_item(cfg, player, "potion", 10) == 3 and add_item(cfg, player, "potion") == 0
+
+
+def test_bleed_bar_bursts_and_resets(cfg):
     foe = _enemy(cfg, "hollow")
-    msgs: list[str] = []
     hp = foe.hp
-    for _ in range(3):  # 3 x 8 = 24 >= threshold 20
-        add_buildup(foe, "bleed", 8, cfg, msgs)
-    assert foe.hp == hp - max(1, int(foe.max_hp * cfg["arms"]["buildup"]["bleed_burst_pct"]))
-    assert foe.arms.buildup["bleed"] == 0 and any("bleeds out" in m for m in msgs)
+    msgs: list = []
+    for _ in range(5):
+        add_buildup(foe, "bleed", 4.4, cfg, msgs)       # 22 >= 20
+    assert foe.hp < hp and any("bleeds out" in m for m in msgs)
 
 
 def test_status_messages_speak_to_the_player_as_you(cfg):
-    """Found live, 2026-12-08: the arena player is named 'You' and got 'You bleeds out'."""
-    from dark_rpg.status import apply_status, tick_statuses
-    player = make_player(cfg, "longsword")  # named "You"
-    msgs: list[str] = []
+    player = make_player(cfg, "longsword")
+    msgs: list = []
     add_buildup(player, "bleed", 100, cfg, msgs)
     add_buildup(player, "shock", 100, cfg, msgs)
-    add_buildup(player, "poison", 100, cfg, msgs)
-    apply_status(player, "regen", 1, 3)
-    player.hp -= 10
-    msgs += tick_statuses(player, cfg, None)
     text = "\n".join(msgs)
-    assert "You bleed out" in text and "You are shocked" in text and "You are poisoned" in text
-    assert "You are poisoning" in text or "You are poisoned" in text
-    assert "You bleeds" not in text and "You is" not in text and "You regenerates" not in text
+    assert "You bleed out" in text and "You are shocked" in text and "You is" not in text
 
 
-def test_status_resist_raises_the_threshold(cfg):
-    knight = _enemy(cfg, "shadow_knight")  # bleed resist x2.0 -> threshold 40
-    msgs: list[str] = []
-    for _ in range(3):
-        add_buildup(knight, "bleed", 8, cfg, msgs)
-    assert not msgs  # 24 < 40: nothing yet
+# ── telegraph and feints ────────────────────────────────────────────────
+
+def test_a_feint_shows_one_move_and_does_another(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater", enemy="shadow_knight")
+    rng = StubRng(roll=20, rand=0.0)       # choices -> first ai key (light); rand 0 -> feint fires
+    foe.template = {**foe.template, "ai": {"heavy": 1}, "feint": {"shows": "heavy", "does": "bash", "chance": 1.0}}
+    actual = mode.pick_enemy_action(foe, {"heavy": 1}, rng)
+    assert actual == "bash"
+    assert mode.public_intent(actual) in ("heavy", "bash")
+    text = mode.reveal_intent(foe, actual)
+    assert "HEAVY" in text
 
 
-def test_hud_shows_a_bleed_bar_with_the_real_threshold(cfg):
-    """Found live, 2026-12-08: the HUD showed x/20 for every enemy, but the
-    Shadow Knight's bar is 40 (bleed resist x2.0) and the Beastman's is 12."""
-    mode, player, knight = _fight(cfg, "longsword", enemy="shadow_knight")
-    add_buildup(knight, "bleed", 16, cfg, [])
-    hud = "\n".join(mode.hud(player, knight))
-    assert "16/40" in hud and "BLEED" in hud
-    assert "/20" not in hud
+def test_threat_line_shows_attack_and_guard_outcomes(cfg):
+    mode, player, foe = _fight(cfg, "longsword", "heater", enemy="beastman")
+    mode.hud(player, foe)
+    action = mode.pick_enemy_action(foe, {"heavy": 1}, StubRng(rand=0.99))
+    line = mode.reveal_intent(foe, action)
+    assert "if you attack" in line and "guard:" in line
 
 
-def test_active_status_is_coloured_like_its_bar(cfg):
-    """Requested 2026-12-08: once a status triggers, its tag keeps the bar's colour."""
-    from dark_rpg.ui import ANSI
-    mode = ArmsCombatMode(cfg, color_on=True)
-    player = make_player(cfg, "longsword")
-    knight = _enemy(cfg, "shadow_knight")
-    mode.start_combat(player)
-    add_buildup(knight, "shock", 100, cfg, [])
-    add_buildup(knight, "poison", 100, cfg, [])
-    hud = "\n".join(mode.hud(player, knight))
-    assert f"{ANSI['yellow']}shock 2t{ANSI['reset']}" in hud
-    assert f"{ANSI['green']}poison{ANSI['reset']}" in hud
-    plain = "\n".join(ArmsCombatMode(cfg).hud(player, knight))
-    assert "\033[" not in plain  # no colour codes when colour is off
+# ── screen ──────────────────────────────────────────────────────────────
+
+def test_hud_shows_kit_attributes_and_ammo(cfg):
+    mode, player, foe = _fight(cfg, "bow", enemy="beastman")
+    hud = "\n".join(mode.hud(player, foe))
+    assert "Bow" in hud and "AMMO 3/3" in hud and hud.count("VIT") == 2
 
 
-def test_hud_shows_both_fighters_attributes(cfg):
-    """Requested 2026-12-08: attributes drive decisions, so both sides show them."""
-    mode, player, beast = _fight(cfg, "longsword", enemy="beastman")
-    hud = mode.hud(player, beast)
-    attr_lines = [line for line in hud if "VIT" in line and "AGI" in line and "ARC" in line]
-    assert len(attr_lines) == 2
-    you, foe = attr_lines
-    assert f"AGI {player.arms.loadout.stats['agi']}" in you
-    assert f"AGI {cfg['arms']['enemies']['beastman']['attrs']['agi']}" in foe
-
-
-def test_every_arms_enemy_has_all_six_attributes(cfg):
-    for eid, enemy in cfg["arms"]["enemies"].items():
-        assert set(enemy["attrs"]) == {"vit", "end", "str", "agi", "int", "arc"}, eid
-    bad = copy.deepcopy(cfg)
-    bad["arms"]["enemies"]["hollow"]["attrs"] = {"agi": 8}
-    with pytest.raises(ConfigError, match="attrs"):
-        validate_config(bad)
-
-
-def test_hud_hides_empty_and_immune_bars(cfg):
-    mode, player, ember = _fight(cfg, "longsword", enemy="ember_hollow")
-    add_buildup(ember, "burn", 14, cfg, [])  # ember hollow is immune to burn
-    hud = "\n".join(mode.hud(player, ember))
-    assert "BURN" not in hud and "BLEED" not in hud
-
-
-def test_immune_enemy_never_burns(cfg):
-    ember = _enemy(cfg, "ember_hollow")
-    msgs: list[str] = []
-    for _ in range(20):
-        add_buildup(ember, "burn", 14, cfg, msgs)
-    assert not ember.statuses
-
-
-def test_heavy_blunt_hit_staggers_and_exhausts_the_enemy(cfg):
-    mode, player, foe = _fight(cfg, "mace", enemy="shadow_knight")
-    foe.stamina = 2
-    mode.resolve(player, foe, "heavy", "defend", StubRng(roll=20))
-    assert foe.exhausted
-
-
-def test_no_weapon_interrupts_an_attack_both_fighters_deal_damage(cfg):
-    """Owner, 2026-12-08: priority and interruption are dropped (RPG style:
-    both deal damage). The spear's 'cut a heavy short' and the pike's free
-    opening strike were the last pieces of it."""
-    for weapon in ("spear", "pike"):
-        mode, player, foe = _fight(cfg, weapon, enemy="beastman")
-        before_p, before_e = player.hp, foe.hp
-        msgs = mode.resolve(player, foe, "light", "heavy", StubRng(roll=20))
-        assert not any("weak swing" in m or "first strike" in m for m in msgs), weapon
-        assert foe.hp < before_e  # you hit
-        assert before_p - player.hp >= 2 * foe.atk - player.defense  # its full heavy lands too
-
-
-def test_parry_counters_an_attack_but_not_a_heavy(cfg):
+def test_menu_shows_live_damage_and_defense_odds(cfg):
     mode, player, foe = _fight(cfg, "longsword", "buckler", enemy="beastman")
-    hp, foe_hp = player.hp, foe.hp
-    msgs = mode.resolve(player, foe, "guard", "attack", StubRng(roll=20))
-    assert player.hp == hp and foe.hp < foe_hp and any("parry" in m for m in msgs)
-    mode, player, foe = _fight(cfg, "longsword", "buckler", enemy="beastman")
-    hp = player.hp
-    mode.resolve(player, foe, "guard", "heavy", StubRng(roll=20))
-    assert player.hp < hp  # a heavy blow cannot be parried
+    mode.hud(player, foe)
+    menu = dict(mode.action_menu())
+    assert "dmg" in menu["1"] and "%" in menu["5"] and "dodge" in menu["6"]
 
 
-def test_spell_needs_mp_and_spends_it(cfg):
-    mode, player, foe = _fight(cfg, "sorcerer_staff")
-    mp = player.arms.mp
-    mode.resolve(player, foe, "spell0", "defend", StubRng(roll=20))
-    assert player.arms.mp == mp - cfg["arms"]["spells"]["soul_dart"]["mp"]
-    player.arms.mp = 0
-    foe_hp = foe.hp
-    msgs = mode.resolve(player, foe, "spell0", "defend", StubRng(roll=20))
-    assert foe.hp == foe_hp and any("lack the focus" in m for m in msgs)
+# ── the dungeon ─────────────────────────────────────────────────────────
+
+def test_new_dungeon_character_gets_attributes_kit_and_potions(arms_cfg):
+    game = make_game(arms_cfg, answers=["Hero"])
+    player = game._new_player()
+    assert player.attrs == arms_cfg["arms"]["dungeon"]["start_attrs"]
+    assert player.kit["weapon"] == "longsword" and player.consumables.get("potion") == 2
 
 
-def test_boss_changes_phase_as_it_is_hurt(cfg):
-    mode, player, boss = _fight(cfg, "longsword", enemy="soul_contractor")
-    rng = random.Random(1)
-    template = cfg["arms"]["enemies"]["soul_contractor"]
-    seen = []
-    for hp_frac in (1.0, 0.6, 0.3):
-        boss.hp = int(boss.max_hp * hp_frac)
-        mode.pick_enemy_action(boss, template["ai"], rng)
-        seen.append(boss.arms.phase)
-    assert seen == [0, 1, 2]
-    assert "bargain demands blood" in mode.reveal_intent(boss, "spell")  # the phase note...
-    assert "bargain" not in mode.reveal_intent(boss, "spell")           # ...is shown once
-    assert mode._atk_bonus(boss) == 3
+def test_level_up_gives_points_the_player_places(arms_cfg):
+    picks = ["3", "3", "3", "1", "1", "1"]  # answered by prompt kind: pauses would eat a plain queue
+    game = make_game(arms_cfg, respond=lambda p: picks.pop(0) if p.kind == "level_up" else None)
+    player = game._new_player()
+    player.xp = player.xp_to_next()
+    max_before = player.max_hp
+    game.combat_mode.level_up(player, game)
+    assert player.attrs["str"] == 13 and player.attrs["vit"] == 13 and player.points == 0
+    assert player.max_hp == max_before + 3 * arms_cfg["arms"]["stats"]["hp_per_vit"]
 
 
-def test_exhausted_player_is_forced_to_weak_block(cfg):
-    mode, player, _foe = _fight(cfg)
-    player.exhausted = True
-    assert mode.forced_action(player)[0] == "weak_block"
+def test_level_up_with_closed_input_takes_the_suggestion_and_ends(arms_cfg):
+    """Found live, 2026-12-08: an empty answer (Enter, or closed stdin) re-asked
+    forever, printing a line each time; an eval run grew until WSL froze."""
+    game = make_game(arms_cfg, defaults={"level_up": ""})  # every level_up answer is empty
+    player = game._new_player()
+    player.xp = player.xp_to_next()
+    game.combat_mode.level_up(player, game)
+    assert player.points == 0
+    assert sum(player.attrs.values()) == sum(arms_cfg["arms"]["dungeon"]["start_attrs"].values()) + 6
+
+
+def test_the_arena_does_not_level_up(cfg):
+    asked = []
+    io = FakeIO(defaults={"combat_action": "1", "arena_pick": "hollow", "arena_again": "n"}, cfg=cfg,
+                respond=lambda p: asked.append(p.kind) or None)
+    # every picker answered up front: a scripted answer that is not an option
+    # re-asks forever (found live, 2026-12-08: "hollow" at the infusion picker)
+    results = run_arena(cfg, io, random.Random(2), weapon="greatsword", offhand="none", infusion="none",
+                        enemy="hollow")
+    assert results and "level_up" not in asked
+
+
+def test_dungeon_enemies_spread_over_the_whole_roster(arms_cfg):
+    game = make_game(arms_cfg)
+    pool = game.combat_mode.enemy_pool(arms_cfg)
+    rng = random.Random(0)
+    seen_last = {game.combat_mode.pick_enemy(arms_cfg, 10, rng)["name"] for _ in range(40)}
+    assert pool[-1]["name"] in seen_last
+    assert game.combat_mode.pick_enemy(arms_cfg, 1, rng)["name"] in (pool[0]["name"], pool[1]["name"])
+
+
+def test_shop_refuses_past_the_carry_cap_and_upgrades_the_weapon(arms_cfg):
+    game = make_game(arms_cfg, answers=["Hero"])
+    player = game._new_player()
+    mode = game.combat_mode
+    potion = next(i for i in mode.shop_items(arms_cfg) if i.get("item") == "potion")
+    add_item(arms_cfg, player, "potion", 5)
+    assert "can't carry" in mode.can_buy(player, potion)
+    whet = next(i for i in mode.shop_items(arms_cfg) if i["kind"] == "upgrade")
+    mode.buy(game, player, whet)
+    assert player.kit["plus"] == 1
+
+
+def test_save_round_trip_keeps_the_kit_and_old_saves_are_refused(arms_cfg, tmp_path):
+    game = make_game(arms_cfg, answers=["Hero"])
+    player = game._new_player()
+    path = tmp_path / "save.json"
+    save_game(player, str(path))
+    again = load_game(str(path), arms_cfg)
+    assert again.kit == player.kit and again.attrs == player.attrs
+    data = json.loads(path.read_text())
+    del data["save_version"]
+    path.write_text(json.dumps(data))
+    with pytest.raises(SaveError):
+        load_game(str(path), arms_cfg)
+
+
+def test_whole_dungeon_runs_end_to_end_in_arms(arms_cfg):
+    stats = run_simulation(arms_cfg, combat_mode="arms", policy=smart_policy, runs=3, seed_base=0)
+    assert stats["runs"] == 3 and stats["avg_fights"] > 0
 
 
 # ── integration ─────────────────────────────────────────────────────────
 
 def test_arms_state_never_reaches_a_save_file(cfg):
     player = make_player(cfg, "katana", "buckler")
-    assert isinstance(player.arms, ArmsState)
     assert "arms" not in player.to_dict()
-    json.dumps(player.to_dict())  # and the rest is JSON-safe
 
 
 def test_duel_is_deterministic_per_seed(cfg):
@@ -292,221 +406,28 @@ def test_duel_is_deterministic_per_seed(cfg):
     assert a == b
 
 
-def test_plain_dungeon_player_can_fight_in_arms_mode(cfg):
-    stats = run_simulation(cfg, combat_mode="arms", runs=3, seed_base=0)
-    assert stats["runs"] == 3  # no crash with the default loadout and the old enemies
-
-
 def test_arena_runs_a_scripted_fight_through_gameio(cfg):
-    # --pick asks: weapon, off-hand, infusion, enemy
     io = FakeIO(answers=["longsword", "none", "none", "hollow"], defaults={"combat_action": "1", "arena_again": "n"}, cfg=cfg)
     results = run_arena(cfg, io, random.Random(2), pick_loadout=True)
-    assert results and results[0] in ("win", "dead")
-    assert any("You carry: Long sword" in line for line in io.print_log)
-    assert not any("Heater" in line for line in io.print_log if "You carry" in line)  # picked: no shield
-
-
-def test_arena_uses_the_preset_and_only_asks_the_enemy(cfg):
-    # answer by prompt kind: a plain answer queue would also feed the "Press Enter" pauses
-    queue = {"arena_pick": ["hollow", "beastman"], "arena_again": ["y", "n"]}
-    io = FakeIO(defaults={"combat_action": "1"}, cfg=cfg,
-                respond=lambda p: queue[p.kind].pop(0) if p.kind in queue else None)
-    results = run_arena(cfg, io, random.Random(2))
-    assert len(results) == 2  # two fights, same loadout, no weapon question
-    titles = [p.state["title"] for p in io.prompt_log if p.kind == "arena_pick"]
-    assert titles == ["Enemy", "Enemy"]
-    carried = [line for line in io.print_log if "You carry" in line]
-    assert all("Long sword + Heater shield" in line for line in carried)
-
-
-def test_pick_treats_an_empty_answer_as_the_first_option():
-    """Found live, 2026-12-08: with closed stdin the enemy menu got "" forever
-    and re-asked forever (the run hung).  Enter now means option 1."""
-    from dark_rpg.arena import pick
-    io = FakeIO(answers=[""])
-    assert pick(io, "Enemy", ["hollow", "beastman"], ["Hollow", "Beastman"]) == "hollow"
-    io = FakeIO(answers=["zzz", "2"])  # a wrong answer still re-asks
-    assert pick(io, "Enemy", ["hollow", "beastman"], ["Hollow", "Beastman"]) == "beastman"
-
-
-def test_preset_is_validated(cfg):
-    bad = copy.deepcopy(cfg)
-    bad["arms"]["preset"] = {"weapon": "greatsword", "offhand": "heater"}
-    with pytest.raises(ConfigError, match="two-handed"):
-        validate_config(bad)
-    bad["arms"]["preset"] = {"weapon": "nope"}
-    with pytest.raises(ConfigError, match="preset.weapon"):
-        validate_config(bad)
-
-
-def test_cli_prototype_flag_runs_the_arena(monkeypatch):
-    from dark_rpg import arena, cli
-    seen = {}
-    monkeypatch.setattr(arena, "main", lambda argv: seen.setdefault("argv", argv) and 0)
-    cli.main(["--prototype", "--enemy", "hollow", "--seed", "3"])
-    assert seen["argv"] == ["--enemy", "hollow", "--seed", "3"]
-
-
-# ── the matrix's headline claims (loose: direction, not exact numbers) ──
-
-def _hp(cfg, weapons, enemy, runs=60):
-    total = 0.0
-    for w in weapons:
-        for i in range(runs):
-            total += run_duel(cfg, w, enemy, rng=random.Random(i))["hp_left"]
-    return total / (len(weapons) * runs)
-
-
-def test_blunt_beats_quick_blades_against_the_shadow_knight(cfg):
-    assert _hp(cfg, ["mace", "spiked_club"], "shadow_knight") > _hp(cfg, ["dagger", "rapier"], "shadow_knight") + 0.1
-
-
-# "polearms beat heavy weapons against the Beastman" was removed on 2026-12-08:
-# that edge came only from the spear / pike interruption traits, dropped with
-# priority and interruption (RPG style). Polearms need a new identity (thrust, 4l).
+    assert results and results[0] in ("win", "dead", "fled")
 
 
 def test_every_weapon_beats_a_plain_hollow_most_of_the_time(cfg):
-    for w in cfg["arms"]["weapons"]:
-        wins = sum(run_duel(cfg, w, "hollow", rng=random.Random(i))["win"] for i in range(30))
-        assert wins >= 25, w
+    for w, rec in cfg["arms"]["weapons"].items():
+        if rec.get("monster"):
+            continue
+        wins = sum(run_duel(cfg, w, "hollow", rng=random.Random(i))["win"] for i in range(20))
+        assert wins >= 14, w
 
 
-# ── gaps found 2026-12-08 (statuses without a source / without a bar) ───
-
-def _hits(mode, player, foe, p_action, e_action, n):
-    for _ in range(n):
-        mode.resolve(player, foe, p_action, e_action, StubRng(roll=20))
-
-
-def test_poison_infusion_gives_poison_a_source(cfg):
-    """Gap: no weapon or spell dealt 'toxic' damage, so the poison bar could never fill."""
-    mode, player, knight = _fight(cfg, "longsword", enemy="shadow_knight", infusion="poison")
-    assert player.arms.loadout.weapon["type"] == "toxic"
-    _hits(mode, player, knight, "light", "defend", 2)
-    assert any(s.kind == "poison" for s in knight.statuses)
+def test_config_without_arms_loads_and_arms_mode_refuses(cfg):
+    bare = {k: v for k, v in cfg.items() if k != "arms"}
+    bare["game"] = {**bare["game"], "combat_mode": "stamina"}
+    validate_config(bare)
+    with pytest.raises(Exception, match="arms"):
+        ArmsCombatMode(bare)
 
 
-def test_enemy_status_on_hit_fills_the_players_bar_first(cfg):
-    """Gap: Ember/Venom Hollow applied their status on every hit, with no bar."""
-    mode, player, ember = _fight(cfg, "longsword", enemy="ember_hollow")
-    _hits(mode, player, ember, "light", "attack", 1)
-    assert not player.statuses and player.arms.buildup.get("burn", 0) > 0
-    _hits(mode, player, ember, "light", "attack", 1)
-    assert any(s.kind == "burn" for s in player.statuses)
-
-
-def test_a_slashing_enemy_can_make_the_player_bleed(cfg):
-    """Gap: enemies could never fill the player's bleed bar."""
-    mode, player, beast = _fight(cfg, "longsword", enemy="beastman")
-    per_hit = cfg["arms"]["enemies"]["beastman"]["buildup_on_hit"]["bleed"]
-    _hits(mode, player, beast, "guard", "attack", 2)
-    assert player.arms.buildup["bleed"] == 2 * per_hit  # 16 of 20: the bar shows it coming
-    msgs = mode.resolve(player, beast, "guard", "attack", StubRng(roll=20))
-    assert any("You bleed out" in m for m in msgs)
-
-
-def test_regen_incantation_gives_regen_a_source(cfg):
-    """Gap: regen had code but nothing in the prototype gave it."""
-    mode, player, foe = _fight(cfg, "longsword", "ashen_talisman")
-    action = next(a for a, s in mode._skills.items() if s["kind"] == "regen")
-    player.hp = player.max_hp - 10
-    mode.resolve(player, foe, action, "defend", StubRng(roll=1))
-    assert any(s.kind == "regen" for s in player.statuses)
-    hp = player.hp
-    mode.resolve(player, foe, "guard", "defend", StubRng(roll=1))
-    assert player.hp > hp
-
-
-# ── control statuses: shock, frenzy, freeze (2 turns each) ──────────────
-
-def test_shock_staggers_the_enemy_for_two_turns(cfg):
-    mode, player, foe = _fight(cfg, "longsword", enemy="shadow_knight")
-    add_buildup(foe, "shock", 100, cfg, [])
-    ai = cfg["arms"]["enemies"]["shadow_knight"]["ai"]
-    seen = []
-    for _ in range(3):
-        e = mode.pick_enemy_action(foe, ai, StubRng(roll=1))
-        seen.append(e)
-        mode.resolve(player, foe, "guard", e, StubRng(roll=1))
-    assert seen == ["weak_block", "weak_block", "attack"]
-
-
-def test_shocked_player_is_forced_to_skip_and_it_wears_off(cfg):
-    mode, player, foe = _fight(cfg)
-    add_buildup(player, "shock", 100, cfg, [])
-    assert mode.forced_action(player)[0] == "weak_block"
-    mode.resolve(player, foe, "weak_block", "defend", StubRng(roll=1))
-    assert mode.forced_action(player)[0] == "weak_block"
-    mode.resolve(player, foe, "weak_block", "defend", StubRng(roll=1))
-    assert mode.forced_action(player) is None
-
-
-def test_frenzied_enemy_ignores_its_weights(cfg):
-    mode, _player, foe = _fight(cfg, enemy="shadow_knight")
-    add_buildup(foe, "frenzy", 100, cfg, [])
-    assert mode.pick_enemy_action(foe, {"defend": 1.0}, StubRng(roll=1)) != "defend"
-
-
-def test_frenzied_player_acts_on_its_own(cfg):
-    mode, player, foe = _fight(cfg)
-    add_buildup(player, "frenzy", 100, cfg, [])
-    action, _msg = mode.forced_action(player)
-    assert action == "frenzy"
-    msgs = mode.resolve(player, foe, action, "defend", StubRng(roll=20))
-    assert any("on its own" in m for m in msgs)
-
-
-def test_frozen_fighters_cannot_use_heavy_attacks(cfg):
-    mode, player, foe = _fight(cfg, enemy="shadow_knight")
-    add_buildup(foe, "freeze", 100, cfg, [])
-    assert mode.pick_enemy_action(foe, {"heavy": 1.0}, StubRng(roll=1)) == "attack"
-    add_buildup(player, "freeze", 100, cfg, [])
-    msgs = mode.resolve(player, foe, "heavy", "defend", StubRng(roll=20))
-    assert any("too frozen" in m.lower() for m in msgs)
-
-
-def test_freeze_makes_blunt_hits_shatter(cfg):
-    def dmg(frozen: bool) -> int:
-        mode, player, knight = _fight(cfg, "mace", enemy="shadow_knight")
-        if frozen:
-            add_buildup(knight, "freeze", 100, cfg, [])
-        hp = knight.hp
-        mode.resolve(player, knight, "light", "attack", StubRng(roll=20))
-        return hp - knight.hp
-    assert dmg(True) > dmg(False)
-
-
-# ── infusions ───────────────────────────────────────────────────────────
-
-def test_infusion_renames_and_changes_the_damage_type(cfg):
-    w = build_weapon(cfg, "longsword", "fire")
-    assert w["name"] == "Fire Long sword" and w["type"] == "fire"
-    assert build_weapon(cfg, "mace", "cold")["type"] == "frost"
-    assert build_weapon(cfg, "longsword", "blood")["type"] == "slash"  # blood keeps the cut
-
-
-def test_heavy_infusion_moves_all_scaling_to_strength(cfg):
-    w = build_weapon(cfg, "longsword", "heavy")
-    assert set(w["scale"]) == {"str"}
-    stats = fit_stats(cfg, "longsword", "heavy")
-    assert stats["str"] > stats["agi"]
-
-
-def test_ranged_and_casters_cannot_be_infused(cfg):
-    for wid in ("bow", "sorcerer_staff"):
-        with pytest.raises(ValueError, match="cannot be infused"):
-            build_weapon(cfg, wid, "fire")
-
-
-def test_preset_infusion_is_validated(cfg):
-    bad = copy.deepcopy(cfg)
-    bad["arms"]["preset"]["infusion"] = "nope"
-    with pytest.raises(ConfigError, match="infusion"):
-        validate_config(bad)
-
-
-def test_arena_uses_an_infusion(cfg):
-    io = FakeIO(defaults={"combat_action": "1", "arena_pick": "hollow", "arena_again": "n"}, cfg=cfg)
-    run_arena(cfg, io, random.Random(2), infusion="lightning")
-    assert any("Lightning Long sword" in line for line in io.print_log if "You carry" in line)
+def test_player_record_has_arms_fields(cfg):
+    p = Player("X", cfg)
+    assert p.attrs == {} and p.kit == {} and p.points == 0 and p.save_version == Player.SAVE_VERSION

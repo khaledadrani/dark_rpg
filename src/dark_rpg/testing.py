@@ -59,6 +59,8 @@ DEFAULT_ANSWERS: Dict[str, str] = {
     "shrine": "2",       # ignore
     "gamble": "2",       # walk away from the coin-flip gamble
     "combat_action": "1",
+    "level_up": "1",     # arms: place a point in Vitality
+    "equip": "n",        # arms: leave found gear on the floor
 }
 
 
@@ -124,7 +126,7 @@ def random_policy(rng: random.Random) -> Callable[[Prompt], Optional[str]]:
     """Pick a random valid combat action; defaults everywhere else."""
     def respond(prompt: Prompt) -> Optional[str]:
         if prompt.kind == "combat_action":
-            n_actions = 4 if prompt.state.get("mode") == "stamina" else 6  # actions + flee
+            n_actions = {"stamina": 4, "arms": 8}.get(prompt.state.get("mode", ""), 6)  # actions + flee
             return str(rng.randint(1, n_actions))
         return None
     return respond
@@ -140,6 +142,10 @@ def smart_policy(prompt: Prompt) -> Optional[str]:
     * posture: deflects attacks when possible, dodges heavies it can't
       deflect, punishes broken enemies, defends when low on HP.
     """
+    # A mode that knows its own rules (arms) puts its advice in the prompt
+    # state: combat keys, attribute points, equipping, shopping.
+    if "suggest" in prompt.state:
+        return str(prompt.state["suggest"])
     if prompt.kind == "merchant":
         st = prompt.state
         if st.get("food", 99) < 4 and st.get("gold", 0) >= 5:

@@ -70,7 +70,8 @@ def main() -> int:
 
     cfg = load_config(args.config)
     arms = cfg["arms"]
-    loadouts = args.loadouts.split(",") if args.loadouts else list(arms["weapons"])
+    loadouts = (args.loadouts.split(",") if args.loadouts
+                else [k for k, w in arms["weapons"].items() if not w.get("monster")])  # player gear only
     enemies = args.enemies.split(",") if args.enemies else list(arms["enemies"])
 
     # results[loadout][enemy] = (win%, hp%, turns)

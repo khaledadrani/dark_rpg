@@ -51,7 +51,7 @@ def run_room(game: Any, player: Any, room_num: int) -> RoomResult:
         io.slow_out("  Your wounds finally take you.")
         return "dead"
 
-    for line in player.status(cfg["game"]["floor_count"]):
+    for line in game.combat_mode.status_lines(player, cfg["game"]["floor_count"]):
         io.slow_out(line)
 
     # ── descend or keep exploring ───────────────────────────────────────

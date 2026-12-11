@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from dark_rpg.world.enemies import pick_enemy_for_floor
 from dark_rpg.world.events import register_event
 from dark_rpg.world.events.base import RoomEvent
 
@@ -17,11 +16,11 @@ class AmbushEvent(RoomEvent):
     id = "ambush"
 
     def run(self, game: Any, player: Any, room_num: int) -> None:
-        template = pick_enemy_for_floor(game.cfg, player.floor, game.rng)
+        template = game.combat_mode.pick_enemy(game.cfg, player.floor, game.rng)
         io = game.io
         io.slow_out(f"  ⚠  Ambush! A {template['name']} springs from the shadows!")
         # The ambusher lands one free strike before the duel begins.
-        base_dmg = max(1, int(template["atk"] * 0.6) - player.defense)
+        base_dmg = game.combat_mode.ambush_strike(template, player, game.rng)
         player.take_damage(base_dmg)
         io.slow_out(f"  The first blow catches you off guard: -{base_dmg} HP.")
         if not player.is_alive():

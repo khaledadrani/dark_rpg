@@ -64,12 +64,16 @@ def _normalize(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 
 _ARMS_KEYS = {
-    "default_weapon", "stamina", "stats", "builds", "buildup", "charged",
-    "families", "weapons", "shields", "talismans", "spells", "enemies",
+    "default_weapon", "stamina", "stats", "builds", "rolls", "defense", "crit", "effects", "buildup",
+    "rarity", "items", "charged", "families", "weapons", "shields", "talismans", "spells", "enemies",
 }
 _ARMS_STATS = {"vit", "end", "str", "agi", "int", "arc"}
-_ARMS_TYPES = {"slash", "pierce", "blunt", "fire", "frost", "shock", "toxic", "arcane"}
-_ARMS_STATUSES = {"bleed", "burn", "poison", "freeze", "shock", "frenzy"}
+#: damage labels a move can carry (physical, or an element); resistances match these
+_ARMS_LABELS = {"physical", "fire", "frost", "shock", "arcane"}
+_EFFECT_CLASSES = {"booster", "physical", "wound", "elemental", "mind"}
+#: what an arms enemy's AI may choose (older names attack / defend are accepted too)
+_ARMS_ACTIONS = {"light", "heavy", "art", "guard", "parry", "evade", "bash", "spell", "counter", "attack", "defend"}
+_ARMS_ENEMY_KEYS = {"name", "hp", "defense", "xp", "gold", "ai", "attrs", "loadout"}
 
 
 def _validate_arms(arms: Any, errors: list[str]) -> None:
@@ -96,40 +100,109 @@ def _validate_arms(arms: Any, errors: list[str]) -> None:
             errors.append("arms.preset: a two-handed weapon cannot have an offhand")
         elif preset.get("infusion") not in (None, *arms.get("infusions", {})):
             errors.append("arms.preset.infusion must be null or name an entry in arms.infusions")
-    # optional: infusions (weapon recipes); their damage type must be a known one
+    effects = arms["effects"]
+
+    def check_effects(where: str, refs: Any) -> None:
+        # "slash+2" must name a defined effect and a rank it has (a typo fails at start)
+        for ref in refs or []:
+            name, _, rank = str(ref).partition("+")
+            if name not in effects:
+                errors.append(f"{where}: unknown effect {name!r}")
+            elif rank and not (rank.isdigit() and 1 <= int(rank) <= len(effects[name]["ranks"])):
+                errors.append(f"{where}: {name} has no rank {rank}")
+
+    for name, eff in effects.items():
+        if eff.get("class") not in _EFFECT_CLASSES:
+            errors.append(f"arms.effects[{name!r}].class must be one of {sorted(_EFFECT_CLASSES)}")
+        if eff.get("value_type") not in ("flat", "percent") or not eff.get("ranks"):
+            errors.append(f"arms.effects[{name!r}] needs value_type flat/percent and ranks")
     for iid, inf in arms.get("infusions", {}).items():
-        if "type" in inf and inf["type"] not in _ARMS_TYPES:
-            errors.append(f"arms.infusions[{iid!r}].type must be one of {sorted(_ARMS_TYPES)}")
+        if "label" in inf and inf["label"] not in _ARMS_LABELS:
+            errors.append(f"arms.infusions[{iid!r}].label must be one of {sorted(_ARMS_LABELS)}")
         if "scale_to" in inf and inf["scale_to"] not in _ARMS_STATS:
             errors.append(f"arms.infusions[{iid!r}].scale_to must be one of {sorted(_ARMS_STATS)}")
+        check_effects(f"arms.infusions[{iid!r}]", inf.get("add"))
+    for fid, fam in families.items():
+        for slot in ("light", "heavy", "art"):
+            if slot in fam:
+                check_effects(f"arms.families[{fid!r}].{slot}", fam[slot].get("effects"))
     for wid, w in arms["weapons"].items():
         if w.get("family") not in families:
             errors.append(f"arms.weapons[{wid!r}].family must be one of {sorted(families)}")
+        if "atk" not in w:
+            errors.append(f"arms.weapons[{wid!r}] needs an atk")
         bad = set(w.get("scale", {})) - _ARMS_STATS
         if bad:
             errors.append(f"arms.weapons[{wid!r}].scale has unknown stats {sorted(bad)}")
         for sid in w.get("spells", []):
             if sid not in spells:
                 errors.append(f"arms.weapons[{wid!r}] engraves unknown spell {sid!r}")
+        for slot in ("light", "heavy", "art"):
+            if isinstance(w.get(slot), dict):
+                check_effects(f"arms.weapons[{wid!r}].{slot}", w[slot].get("effects"))
     for pool in ("shields", "talismans"):
         for iid, item in arms[pool].items():
             for sid in item.get("spells", []):
                 if sid not in spells:
                     errors.append(f"arms.{pool}[{iid!r}] engraves unknown spell {sid!r}")
+    for sid, sp in spells.items():
+        check_effects(f"arms.spells[{sid!r}]", sp.get("effects"))
     for build, stats in arms["builds"].items():
         if set(stats) != _ARMS_STATS:
             errors.append(f"arms.builds[{build!r}] must set exactly {sorted(_ARMS_STATS)}")
-    for eid, enemy in arms["enemies"].items():
-        for key in _ENEMY_KEYS:
+    offhands = {**arms["shields"], **arms["talismans"]}
+
+    def check_fighter(where: str, enemy: Any) -> None:
+        for key in _ARMS_ENEMY_KEYS:
             if key not in enemy:
-                errors.append(f"arms.enemies[{eid!r}] missing key {key!r}")
+                errors.append(f"{where} missing key {key!r}")
         # shown on the fight screen next to the player's, and the base for
-        # contested rolls (docs/DEFENSE_DESIGN.md 4b), so all six or none
+        # contested rolls (docs/DEFENSE_DESIGN.md 4b), so all six
         if "attrs" in enemy and set(enemy["attrs"]) != _ARMS_STATS:
-            errors.append(f"arms.enemies[{eid!r}].attrs must set exactly {sorted(_ARMS_STATS)}")
-        bad = set(enemy.get("buildup_on_hit", {})) - _ARMS_STATUSES
+            errors.append(f"{where}.attrs must set exactly {sorted(_ARMS_STATS)}")
+        lo = enemy.get("loadout", {})
+        if lo.get("weapon") not in arms["weapons"]:
+            errors.append(f"{where}.loadout.weapon must name an entry in arms.weapons")
+        if lo.get("offhand") not in (None, *offhands):
+            errors.append(f"{where}.loadout.offhand must be null or a shield / talisman")
+        bad = {k for k in enemy.get("ai", {})} - _ARMS_ACTIONS
         if bad:
-            errors.append(f"arms.enemies[{eid!r}].buildup_on_hit has unknown statuses {sorted(bad)}")
+            errors.append(f"{where}.ai has unknown actions {sorted(bad)}")
+        if "spell" in enemy:
+            check_effects(f"{where}.spell", enemy["spell"].get("effects"))
+        feint = enemy.get("feint")
+        if feint and (feint.get("shows") not in _ARMS_ACTIONS or feint.get("does") not in _ARMS_ACTIONS):
+            errors.append(f"{where}.feint must use known actions")
+
+    for eid, enemy in arms["enemies"].items():
+        check_fighter(f"arms.enemies[{eid!r}]", enemy)
+    dn = arms.get("dungeon")
+    if dn is not None:
+        for key in ("start_attrs", "start_kit", "level_points", "enemies", "boss", "loot", "shop"):
+            _require(dn, key, errors)
+        if set(dn.get("start_attrs", {})) != _ARMS_STATS:
+            errors.append(f"arms.dungeon.start_attrs must set exactly {sorted(_ARMS_STATS)}")
+        if dn.get("start_kit", {}).get("weapon") not in arms["weapons"]:
+            errors.append("arms.dungeon.start_kit.weapon must name an entry in arms.weapons")
+        for i, enemy in enumerate(dn.get("enemies", [])):
+            check_fighter(f"arms.dungeon.enemies[{i}]", enemy)
+        if "boss" in dn:
+            check_fighter("arms.dungeon.boss", dn["boss"])
+        for i, entry in enumerate(dn.get("loot", [])):
+            kind = entry.get("kind")
+            if kind == "weapon" and entry.get("id") not in arms["weapons"]:
+                errors.append(f"arms.dungeon.loot[{i}] names unknown weapon {entry.get('id')!r}")
+            elif kind == "shield" and entry.get("id") not in offhands:
+                errors.append(f"arms.dungeon.loot[{i}] names unknown off-hand {entry.get('id')!r}")
+            elif kind == "item" and entry.get("item") not in arms["items"]:
+                errors.append(f"arms.dungeon.loot[{i}] names unknown item {entry.get('item')!r}")
+            elif kind not in ("weapon", "shield", "item", "gold"):
+                errors.append(f"arms.dungeon.loot[{i}].kind must be weapon / shield / item / gold")
+        for i, item in enumerate(dn.get("shop", [])):
+            if item.get("kind") == "consume" and item.get("item") not in arms["items"]:
+                errors.append(f"arms.dungeon.shop[{i}] sells unknown item {item.get('item')!r}")
+            elif item.get("kind") not in ("consume", "upgrade"):
+                errors.append(f"arms.dungeon.shop[{i}].kind must be consume or upgrade")
 
 
 def validate_config(cfg: Any) -> None:

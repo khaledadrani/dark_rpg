@@ -90,7 +90,7 @@ class Game:
     ) -> str:
         """Fight *template*; returns ``"win"`` | ``"dead"`` | ``"fled"``."""
         mode = self.combat_mode
-        enemy = make_combatant(self.cfg, mode, template, floor, scale_override, self.cfg["enemies"])
+        enemy = make_combatant(self.cfg, mode, template, floor, scale_override, mode.enemy_pool(self.cfg))
         ai_weights = template["ai"]
 
         # animated enemy reveal (bosses included), then the stat line.
@@ -143,8 +143,9 @@ class Game:
                     "enemy_atk": enemy.atk,
                     "enemy_def": enemy.defense,
                     "enemy_name": enemy.name,
-                    "intent": e_action,
+                    "intent": mode.public_intent(e_action),
                     "enemy_broken": enemy.broken,
+                    **mode.policy_state(player, enemy),
                 })
                 choice = self.io.timed_input(prompt, self.cfg["game"]["turn_timer"]["seconds"])
                 if choice is None:
@@ -225,7 +226,7 @@ class Game:
             if self.rng.random() < drop_chance:
                 player.has_key = True
                 io.slow_out("  🗝  A floor key drops from the body. You can now descend.")
-        for msg in player.try_level_up():
+        for msg in self.combat_mode.level_up(player, self):
             io.slow_out(msg)
         return "win"
 
@@ -235,7 +236,7 @@ class Game:
         self.io.slow_out("   THE BOSS AWAITS.")
         self.io.slow_out("  ══════════════════════════════")
         self.io.pause()
-        result = self.run_combat(player, self.cfg["boss"], player.floor, scale_override=1.0)
+        result = self.run_combat(player, self.combat_mode.boss_template(self.cfg), player.floor, scale_override=1.0)
         return result == "win"
 
     # ═══════════════════════════════════════════════════════════════════
@@ -244,6 +245,7 @@ class Game:
     def _new_player(self) -> Player:
         name = self.io.ask(Prompt("name", "  Enter your name, adventurer: ", {})).strip() or "Hero"
         player = Player(name, self.cfg)
+        self.combat_mode.prepare_player(player, self)
         self.io.slow_out(f"\n  Welcome, {name}. Descend {self.cfg['game']['floor_count']} floors. Survive.")
         self.io.pause()
         return player

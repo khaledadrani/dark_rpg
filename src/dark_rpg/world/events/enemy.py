@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from dark_rpg.world.enemies import pick_enemy_for_floor
 from dark_rpg.world.events import register_event
 from dark_rpg.world.events.base import RoomEvent
 
@@ -16,7 +15,7 @@ class EnemyEvent(RoomEvent):
     id = "enemy"
 
     def run(self, game: Any, player: Any, room_num: int) -> None:
-        template = pick_enemy_for_floor(game.cfg, player.floor, game.rng)
+        template = game.combat_mode.pick_enemy(game.cfg, player.floor, game.rng)
         result = game.run_combat(player, template, player.floor, room_num=room_num)
         if result == "dead":
             game.stats.deaths += 1

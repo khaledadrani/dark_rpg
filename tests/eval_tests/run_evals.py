@@ -1,8 +1,9 @@
 """Simulation evals of the arms prototype: is anything broken, unexpected or unbalanced?
 
-Scope (owner, 2026-12-08): the arms combat mode and the arena that
-`dark-rpg --prototype` runs, groundwork for the Wanderer mode. The classic
-dungeon is on hold and deliberately not evaluated here.
+Scope (owner, 2026-12-08): the arms combat mode, in the arena that
+`dark-rpg --prototype` runs and in the dungeon, where arms is the default
+(docs/PLAN_INTEGRATION.md). The classic modes are checked only against their
+baselines.
 
 Not unit tests (those live in tests/test_*.py and check one rule each). An
 eval plays thousands of real fights and judges the system as a whole. Each
@@ -121,8 +122,8 @@ def invariant_problems(mode: ArmsCombatMode, player: Any, enemy: Any, cfg: dict)
             probs.append(f"{who} stamina {ent.stamina} outside 0..{ent.max_sta}")
         if not 0 <= st.mp <= max(st.max_mp, 0):
             probs.append(f"{who} mp {st.mp} outside 0..{st.max_mp}")
-        if not 0 <= st.ward <= st.ward_cap:
-            probs.append(f"{who} ward {st.ward} outside 0..{st.ward_cap}")
+        if not 0 <= st.ammo <= st.max_ammo:
+            probs.append(f"{who} ammo {st.ammo} outside 0..{st.max_ammo}")
         for kind, value in st.buildup.items():
             if value < 0 or value >= buildup_threshold(ent, kind, cfg):
                 probs.append(f"{who} {kind} bar {value} outside 0..threshold (should have triggered)")
@@ -161,18 +162,28 @@ def fuzz_duel(cfg: dict, weapon: str, offhand: str | None, infusion: str | None,
 
 def all_loadouts(cfg: dict) -> list[tuple[str, str | None, str | None]]:
     """Every weapon; one-handers also with each shield and the talisman; melee with each infusion."""
+    from dark_rpg.combat.arms import NOT_INFUSABLE
     arms = cfg["arms"]
     out: list[tuple[str, str | None, str | None]] = []
-    offhands: list[str | None] = [None, *arms["shields"], *arms["talismans"]]
+    # player gear only: monster weapons and shields are enemy loadouts
+    offhands: list[str | None] = [None, *(k for k, v in {**arms["shields"], **arms["talismans"]}.items()
+                                         if not v.get("monster"))]
     for wid, w in arms["weapons"].items():
+        if w.get("monster"):
+            continue
         fam = arms["families"][w["family"]]
         two_handed = bool(w.get("two_handed", fam.get("two_handed", False)))
         for off in ([None] if two_handed else offhands):
             out.append((wid, off, None))
-        if w["family"] not in ("ranged", "caster"):
+        if w["family"] not in NOT_INFUSABLE:
             for inf in arms.get("infusions", {}):
                 out.append((wid, None, inf))
     return out
+
+
+def player_weapons(cfg: dict) -> list[str]:
+    """Weapons a player can carry (monster weapons are enemy loadouts)."""
+    return [k for k, w in cfg["arms"]["weapons"].items() if not w.get("monster")]
 
 
 def spec(loadout: tuple[str, str | None, str | None]) -> str:
@@ -258,6 +269,32 @@ def sc_stalemates(cfg: dict, n: int, seed: int) -> Report:
     return rep
 
 
+def sc_dungeon_runs(cfg: dict, n: int, seed: int) -> Report:
+    """Whole dungeon runs with the standard smart player, every combat mode."""
+    from dark_rpg.testing import run_simulation, smart_policy
+
+    rep = Report("dungeon_runs", "Whole dungeon runs: arms is the default; the classic modes keep their baselines")
+    rows = {m: run_simulation(cfg, combat_mode=m, policy=smart_policy, runs=n, seed_base=seed)
+            for m in ("arms", "stamina", "posture")}
+    arms_win = rows["arms"]["win_rate"] * 100
+    # target band for the scripted player: hard but fair (classic stamina sits at ~35%); a human reading
+    # the telegraph should do better
+    rep.add("arms: the smart player wins between 25% and 60%", 25 <= arms_win <= 60, f"{arms_win:.1f}% over {n} runs",
+            severity="WARN")
+    for mode, base in (("stamina", 35.5), ("posture", 77.0)):
+        got = rows[mode]["win_rate"] * 100
+        rep.add(f"{mode} win rate near its baseline ({base}%)", abs(got - base) <= 6, f"{got:.1f}% over {n} runs",
+                severity="WARN")
+    gold = rows["arms"]["avg_gold"]
+    rep.add("arms: gold does not pile up unspent (average left < 150)", gold < 150,
+            f"{gold:.0f} gold left on average (if high: the shop has nothing worth buying)", severity="WARN")
+    rep.section(table(["mode", "win%", "floors", "level", "deaths", "fights", "gold left"],
+                      [[m, f"{s['win_rate'] * 100:.1f}", f"{s['avg_floors_cleared']:.1f}", f"{s['avg_level']:.1f}",
+                        f"{s['avg_deaths']:.1f}", f"{s['avg_fights']:.1f}", f"{s['avg_gold']:.0f}"]
+                       for m, s in rows.items()]))
+    return rep
+
+
 def sc_arena_sessions(cfg: dict, n: int, seed: int) -> Report:
     """The prototype as the player meets it: `dark-rpg --prototype` -> run_arena ->
     Game.run_combat (menu, flee, invalid keys, 'fight again'), through GameIO."""
@@ -314,7 +351,7 @@ def sc_balance_weapons(cfg: dict, n: int, seed: int) -> Report:
     rep = Report("balance_weapons", "Every weapon has a reason to exist; enemies and the boss are fair")
     arms = cfg["arms"]
     enemies = list(arms["enemies"])
-    weapons = [(w, None, None) for w in arms["weapons"]]
+    weapons = [(w, None, None) for w in player_weapons(cfg)]
     stats = {spec(lo): {e: duel_stats(cfg, lo, e, n, seed) for e in enemies} for lo in weapons}
     rep.section("Win % per weapon (no potions, standard policy):\n\n" + table(
         ["weapon", *enemies], [[w, *(f"{stats[w][e]['win']:.0f}" for e in enemies)] for w in stats]))
@@ -341,7 +378,7 @@ def sc_balance_weapons(cfg: dict, n: int, seed: int) -> Report:
 
     # the boss with 3 potions: everyone should have a real chance, nobody a sure win
     boss = "soul_contractor"
-    bstats = {w: duel_stats(cfg, (w, None, None), boss, n, seed, potions=3)["win"] for w in arms["weapons"]}
+    bstats = {w: duel_stats(cfg, (w, None, None), boss, n, seed, potions=3)["win"] for w in player_weapons(cfg)}
     worst, best = min(bstats.items(), key=lambda kv: kv[1]), max(bstats.items(), key=lambda kv: kv[1])
     rep.add("boss is winnable with every weapon (>= 10% with 3 potions)", worst[1] >= 10,
             f"worst {worst[0]} {worst[1]:.0f}%", severity="WARN")
@@ -358,14 +395,14 @@ def sc_balance_options(cfg: dict, n: int, seed: int) -> Report:
     enemies = list(arms["enemies"])
     # 1) does playing well beat pressing light every turn?
     rows, lazy_wins = [], []
-    for w in arms["weapons"]:
+    for w in player_weapons(cfg):
         smart = sum(duel_stats(cfg, (w, None, None), e, n, seed)["win"] for e in enemies) / len(enemies)
         lazy = sum(duel_stats(cfg, (w, None, None), e, n, seed, policy=light_only)["win"] for e in enemies) / len(enemies)
         rows.append([w, f"{smart:.0f}", f"{lazy:.0f}", f"{smart - lazy:+.0f}"])
         if lazy >= smart - 2:
             lazy_wins.append(w)
     rep.add("the standard tactics beat 'light every turn' (by > 2 points) for most weapons",
-            len(lazy_wins) <= len(arms["weapons"]) // 4,
+            len(lazy_wins) <= len(player_weapons(cfg)) // 4,
             f"{len(lazy_wins)} weapons where spamming is as good: {', '.join(lazy_wins) or 'none'}", severity="WARN")
     rep.section("Average win % over all enemies, standard tactics vs light every turn:\n\n"
                 + table(["weapon", "tactics", "light only", "gain"], rows))
@@ -440,12 +477,14 @@ SCENARIOS: dict[str, Callable[[dict, int, int], Report]] = {
     "determinism": sc_determinism,
     "stalemates": sc_stalemates,
     "arena_sessions": sc_arena_sessions,
+    "dungeon_runs": sc_dungeon_runs,
     "balance_weapons": sc_balance_weapons,
     "balance_options": sc_balance_options,
     "status_frequency": sc_status_frequency,
 }
 #: samples per cell: (full, quick)
 SAMPLES = {"invariants_fuzz": (6, 1), "determinism": (10, 2), "stalemates": (60, 4), "arena_sessions": (300, 6),
+           "dungeon_runs": (120, 3),
            "balance_weapons": (150, 6), "balance_options": (80, 4), "status_frequency": (60, 4)}
 
 

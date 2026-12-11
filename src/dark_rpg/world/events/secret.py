@@ -9,8 +9,8 @@ from dark_rpg.world.events.base import RoomEvent
 
 @register_event
 class SecretEvent(RoomEvent):
-    """Un escondite con un hallazgo doble: comida recuperada y una pequeña
-    cantidad de oro escondido. A veces la pared guarda una trampa."""
+    """A hidden stash with a double find: food and a little gold.
+    Sometimes the wall hides a dart trap."""
 
     id = "secret"
 
@@ -20,9 +20,9 @@ class SecretEvent(RoomEvent):
         gold = rng.randint(3, 9)
         player.food += food
         player.gold += gold
-        io.slow_out(f"  Pasadizo secreto: hallas un alijo (+{food} comida, +{gold} oro).")
-        # 20%: la pared guarda un dardo
+        io.slow_out(f"  A secret passage: you find a stash (+{food} food, +{gold} gold).")
+        # 20%: the wall hides a dart
         if rng.randint(1, 100) <= 20:
             dmg = rng.randint(2, 5)
             player.take_damage(dmg)
-            io.slow_out(f"  ¡Un dardo oculto te alcanza! -{dmg} HP.")
+            io.slow_out(f"  A hidden dart strikes you! -{dmg} HP.")
