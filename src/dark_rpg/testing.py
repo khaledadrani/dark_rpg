@@ -87,14 +87,30 @@ class FakeIO(GameIO):
         super().__init__(
             cfg,
             input_fn=self._input,
-            print_fn=lambda *a, **k: self.print_log.append(a[0] if a else ""),
+            print_fn=lambda *a, **k: self._record(a[0] if a else ""),
             sleep_fn=lambda s: None,
             clear_fn=lambda: None,
             slow_print_delay=0.0,
             turn_timer_enabled=False,
         )
 
+    #: Far above any real game (a full dungeon run: a few hundred prompts, a few
+    #: thousand lines). Found live, 2026-12-08: a prompt that re-asked forever,
+    #: driven by FakeIO, kept every line in memory until WSL froze
+    #: (docs/INCIDENT_2026-12-08_WSL_FREEZE.md). Past these, stop with a clear error.
+    MAX_PROMPTS = 50_000
+    MAX_LINES = 500_000
+
+    def _record(self, line: str) -> None:
+        if len(self.print_log) >= self.MAX_LINES:
+            raise AssertionError(f"runaway: {self.MAX_LINES} lines printed; a loop that never ends? "
+                                 f"last line: {line!r}")
+        self.print_log.append(line)
+
     def _input(self, prompt: Prompt) -> str:
+        if len(self.prompt_log) >= self.MAX_PROMPTS:
+            raise AssertionError(f"runaway: {self.MAX_PROMPTS} prompts answered; a question that re-asks "
+                                 f"forever? last prompt: {prompt.kind} {prompt.text!r}")
         self.prompt_log.append(prompt)
         if self.respond:
             answer = self.respond(prompt)

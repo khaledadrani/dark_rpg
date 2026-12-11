@@ -502,6 +502,21 @@ def write_trace(rep: Report, cfg_sha: str, n: int, seed: int, out_dir: pathlib.P
     return path
 
 
+MEMORY_CAP = 3 * 1024 ** 3
+
+
+def cap_memory() -> None:
+    """Cap this process's address space (3 GB) so a runaway scenario dies with
+    MemoryError instead of freezing the machine. Found live, 2026-12-08: an
+    uncapped eval run looped in a prompt and filled all of WSL's memory
+    (docs/INCIDENT_2026-12-08_WSL_FREEZE.md). A tighter cap set by the caller
+    (ulimit -v) is kept."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    if soft == resource.RLIM_INFINITY or soft > MEMORY_CAP:
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_CAP, hard))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=str(ROOT / "config.json"))
@@ -510,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=str(TRACES), help="where traces go")
     args = ap.parse_args(argv)
+    cap_memory()
 
     cfg_path = pathlib.Path(args.config)
     cfg = load_config(str(cfg_path))

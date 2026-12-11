@@ -55,6 +55,13 @@ def test_invariant_checker_catches_a_broken_stat(runner):
     assert any("player stamina" in p for p in probs) and any("enemy hp" in p for p in probs)
 
 
+def test_the_runner_caps_its_own_memory(runner):
+    import resource
+    runner.cap_memory()
+    soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+    assert soft != resource.RLIM_INFINITY and soft <= runner.MEMORY_CAP
+
+
 def test_a_failing_check_makes_the_report_fail(runner):
     rep = runner.Report("x", "t")
     rep.add("warned", False, "d", severity="WARN")

@@ -1,6 +1,6 @@
 # tests/eval_tests/: simulation evals
 
-**Scope (owner, 2026-12-08): the `arms` prototype** (`dark-rpg --prototype`, groundwork for the Wanderer mode). The classic dungeon is on hold and not evaluated here.
+**Scope (owner, 2026-12-08): the `arms` prototype** (`dark-rpg --prototype`, groundwork for the Wanderer mode). Since 2026-12-08 arms is also the dungeon default, so `dungeon_runs` plays whole dungeons in all three modes.
 
 Sibling to the unit tests (`tests/test_*.py`), but a different kind of test. A unit test checks one rule with a scripted fight. An eval plays thousands of real, seeded fights and judges the system as a whole: is anything **broken**, **unexpected** or **unbalanced**?
 
@@ -37,10 +37,11 @@ Every threshold is a first guess, written next to its check in `run_evals.py` an
 
 | Scenario | Kind | Last run |
 |---|---|---|
-| [invariants_fuzz](scenarios/invariants_fuzz.md) | broken? | 2026-12-08 PASS: 6,876 random-player duels, 0 crashes, 0 violations |
-| [determinism](scenarios/determinism.md) | broken? | 2026-12-08 PASS: 40/40 replays identical |
-| [stalemates](scenarios/stalemates.md) | broken? / pacing | 2026-12-08 WARN: no fight hit the cap; 4 slow matchups (25-28 turns), all vs the Shadow Knight |
-| [arena_sessions](scenarios/arena_sessions.md) | broken? (the real entry point) | 2026-12-08 PASS: 300 sessions, 742 fights through the real fight loop, random keys incl. flee; 0 crashes |
-| [balance_weapons](scenarios/balance_weapons.md) | balance | 2026-12-08 WARN: 10 of 19 weapons dominated; Shadow Knight 0..68%; boss 8% (long sword) .. 77% (pike) |
-| [balance_options](scenarios/balance_options.md) | balance | 2026-12-08 WARN: light-spam as good for 7 weapons; heavy / poison / blood infusions never best; heater / tower never best |
-| [status_frequency](scenarios/status_frequency.md) | balance | 2026-12-08 PASS: no control status above 35% of turns |
+| [invariants_fuzz](scenarios/invariants_fuzz.md) | broken? | 2026-12-11 PASS: 6,876 random-player duels, 0 crashes, 0 violations |
+| [determinism](scenarios/determinism.md) | broken? | 2026-12-11 PASS: 40/40 replays identical |
+| [stalemates](scenarios/stalemates.md) | broken? / pacing | 2026-12-11 WARN: no fight hit the cap; 14 slow matchups (25-31 turns), all vs the Shadow Knight |
+| [arena_sessions](scenarios/arena_sessions.md) | broken? (the real entry point) | 2026-12-11 PASS: 300 sessions, 742 fights through the real fight loop, random keys incl. flee; 0 crashes |
+| [dungeon_runs](scenarios/dungeon_runs.md) | balance (whole runs) | 2026-12-11 WARN: arms 38.3% wins, stamina 39.2%, posture 77.5% (120 runs each); 253 gold left unspent on average |
+| [balance_weapons](scenarios/balance_weapons.md) | balance | 2026-12-11 WARN: 18 of 19 weapons dominated (dagger beats 16, bow beats dagger); Beastman 6..93%, Shadow Knight 0..87%; boss 0% (battle axe, mace, spiked club, staff) .. 56% (bow) |
+| [balance_options](scenarios/balance_options.md) | balance | 2026-12-11 WARN: light-spam as good for 13 weapons; heavy / fire / cold / poison / blood / occult infusions never best; tower / shadow shield / talisman never best |
+| [status_frequency](scenarios/status_frequency.md) | balance | 2026-12-11 PASS: no control status above 35% of turns |

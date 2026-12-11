@@ -29,5 +29,12 @@ Owner's request (2026-12-08): "go back into the dungeon, build all of this, inte
 - **Statecharts** extended: stance gains `GUARD_BROKEN`; a new region `opening` (`NONE` / `COUNTER_READY`).
 - Enemies (arena and dungeon) carry loadouts and attributes; the dungeon roster is the old 12 enemies + the Tyrant, rebuilt as arms fighters.
 
+## Status: built 2026-12-08 (commit a6c861e)
+- Code: `combat/arms/` package (content, mode, dungeon hooks, sim), `combat/charts.py` (stance + GUARD_BROKEN, opening region), `combat/base.py` hooks, events and app wired to them, save version 2, `config.json -> arms` rewritten (effects, families with composable moves, player and monster weapons, shields with absorption / stability, enemies with loadouts and feints, `arms.dungeon` roster / boss / loot / shop).
+- Dungeon tuning (scripted smart player, 100-run sweeps): `enemy_power` 0.65, `enemy_hp` 0.75, `level_points` 6, softer Orc / Assassin / Dark Knight / Vampire / Dragon / Tyrant (they caused most losses). About 41% wins; classic modes unchanged (35.5% / 77.0%).
+- Found while building: the classic enemy pick `(floor + 1) // 2` never reaches past the 6th of 12 enemies (Dark Knight, Vampire, Lich, Dragon never appear in stamina / posture). Kept there so their baselines hold; arms spreads its roster over all floors (`ArmsDungeon.pick_enemy`). Fixing the classic rule is a separate decision.
+- Incident: two WSL freezes from a level-up prompt that re-asked forever, run uncapped; fixed, and every pytest / eval run is now memory-capped (docs/INCIDENT_2026-12-08_WSL_FREEZE.md).
+- Not built: player feint, back away, MP refill at a bonfire. Open decision: a turn cap for arms fights.
+
 ## Verification
 `make check` green; `stamina` / `posture` simulate baselines unchanged; evals extended back to the dungeon (`dungeon_runs`) and to items; the matrix re-run; then the Opus play-test, its findings fixed or reported.
